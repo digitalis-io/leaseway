@@ -1,0 +1,20 @@
+/bin/
+/dist/
+*.test
+*.out
+.env
+node_modules/
+web/dist/
+web/.features-gen/
+web/test-results/
+web/playwright-report/
+web/.playwright-mcp/
+dev/certs/
+# Local settings for a real cluster: addresses and certificate locations.
+/clusters.yaml
+/run.sh
+# Never commit key material; generate it at run time (see tests and dev/certs.sh).
+*.key
+*.pem
+*.p12
+*.pfx

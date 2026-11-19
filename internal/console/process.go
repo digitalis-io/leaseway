@@ -1,0 +1,108 @@
+// Package console runs cqlai in a pseudo-terminal for one set of database
+// credentials, and keeps track of the consoles that are open.
+package console
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/creack/pty"
+)
+
+type TLS struct {
+	Enabled    bool
+	CAFile     string
+	SkipVerify bool
+}
+
+// Process is a running console. Use Read and Write for the terminal.
+type Process struct {
+	cmd  *exec.Cmd
+	pty  *os.File
+	dir  string
+	done chan struct{}
+	once sync.Once
+}
+
+// Start launches the engine's client in a new terminal. It runs with a small
+// environment of its own so nothing of Leaseway's leaks into it. Each console
+// gets a private directory that holds its files and acts as HOME, and is
+// removed when the console ends.
+func Start(eng Engine, spec Spec) (*Process, error) {
+	if spec.Cols == 0 {
+		spec.Cols = 80
+	}
+	if spec.Rows == 0 {
+		spec.Rows = 24
+	}
+	dir, err := os.MkdirTemp("", "leaseway-console-")
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*Process, error) {
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
+	c, err := eng.Prepare(spec, dir)
+	if err != nil {
+		return fail(err)
+	}
+	cmd := exec.Command(c.Path, c.Args...)
+	cmd.Dir = dir
+	cmd.Env = append([]string{
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"TERM=xterm-256color",
+		"LANG=C.UTF-8",
+		"HOME=" + dir,
+	}, c.Env...)
+	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: spec.Cols, Rows: spec.Rows})
+	if err != nil {
+		return fail(fmt.Errorf("start console: %w", err))
+	}
+	p := &Process{cmd: cmd, pty: f, dir: dir, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+func (p *Process) Read(b []byte) (int, error)  { return p.pty.Read(b) }
+func (p *Process) Write(b []byte) (int, error) { return p.pty.Write(b) }
+
+// Done is closed when the process has exited.
+func (p *Process) Done() <-chan struct{} { return p.done }
+
+func (p *Process) Resize(cols, rows uint16) error {
+	if cols == 0 || rows == 0 {
+		return errors.New("terminal size must be positive")
+	}
+	return pty.Setsize(p.pty, &pty.Winsize{Cols: cols, Rows: rows})
+}
+
+// Dir is the private directory of this console, for tests.
+func (p *Process) Dir() string { return p.dir }
+
+// Close ends the process and everything it started, then removes its
+// directory. It is safe to call more than once.
+func (p *Process) Close() {
+	p.once.Do(func() {
+		if pid := p.cmd.Process.Pid; pid > 0 {
+			// The process leads its own session, so a negative pid reaches its children too.
+			_ = syscall.Kill(-pid, syscall.SIGHUP)
+			select {
+			case <-p.done:
+			case <-time.After(2 * time.Second):
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				<-p.done
+			}
+		}
+		_ = p.pty.Close()
+		_ = os.RemoveAll(p.dir)
+	})
+}
