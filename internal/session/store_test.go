@@ -78,3 +78,22 @@ func TestConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestHasKeepsExpiredUntilReaped(t *testing.T) {
+	now := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
+	s, err := session.NewStore(session.Options{IdleTimeout: time.Minute, MaxLifetime: time.Hour, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := s.Create("alice", "tok", 0)
+	if !s.Has(id) || s.Has("nope") {
+		t.Fatal("Has wrong for a live or unknown session")
+	}
+	now = now.Add(2 * time.Minute)
+	if !s.Has(id) {
+		t.Fatal("expired session must be kept until Reap, so its leases can be revoked")
+	}
+	if got := s.Reap(); len(got) != 1 || s.Has(id) {
+		t.Fatalf("reap returned %d, Has %v", len(got), s.Has(id))
+	}
+}

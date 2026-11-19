@@ -60,6 +60,7 @@ type Config struct {
 	CQLAIPath       string
 	PSQLPath        string
 	MaxConsoles     int // per session
+	ConsoleIdle     time.Duration
 
 	// Clusters are the named places a console can connect to: the ones in
 	// -clusters-file plus, when -cql-host is set, one called "default".
@@ -141,6 +142,10 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	consoleIdle, err := envDur("LEASEWAY_CONSOLE_IDLE", 15*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
 	maxConsoles, err := envInt("LEASEWAY_MAX_CONSOLES", 5)
 	if err != nil {
 		return Config{}, err
@@ -160,6 +165,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.CQLAIPath, "cqlai-path", env("LEASEWAY_CQLAI_PATH", "cqlai"), "cqlai binary")
 	fs.StringVar(&c.PSQLPath, "psql-path", env("LEASEWAY_PSQL_PATH", "psql"), "psql binary, for PostgreSQL consoles")
 	fs.IntVar(&c.MaxConsoles, "max-consoles", maxConsoles, "open consoles allowed per session")
+	fs.DurationVar(&c.ConsoleIdle, "console-idle", consoleIdle, "close a console after this long without typing; 0 turns it off")
 	clustersFile := fs.String("clusters-file", env("LEASEWAY_CLUSTERS_FILE", ""), "YAML file naming the clusters a console can connect to")
 	authMounts := fs.String("auth-mounts", env("LEASEWAY_AUTH_MOUNTS", ""),
 		"sign-in methods as type or type:path, comma separated (userpass, ldap, oidc); empty discovers them from Vault")
@@ -236,6 +242,9 @@ func (c Config) validate() error {
 	}
 	if c.CQLAIPath == "" {
 		return errors.New("cqlai-path must not be empty")
+	}
+	if c.ConsoleIdle < 0 {
+		return errors.New("console-idle must not be negative")
 	}
 	if c.MaxConsoles < 1 {
 		return errors.New("max-consoles must be at least 1")

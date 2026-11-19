@@ -49,7 +49,7 @@ func run() error {
 				console.EngineCassandra: console.Cassandra{Binary: cfg.CQLAIPath},
 				console.EnginePostgres:  console.Postgres{Binary: cfg.PSQLPath},
 			},
-			Clusters: cfg.Clusters, AllowUpload: cfg.AllowCertUpload, MaxPerSession: cfg.MaxConsoles, AllowedHosts: cfg.CQLAllowedHosts, DisallowSkipVerify: cfg.CQLDisallowSkipVerify,
+			IdleTimeout: cfg.ConsoleIdle, Clusters: cfg.Clusters, AllowUpload: cfg.AllowCertUpload, MaxPerSession: cfg.MaxConsoles, AllowedHosts: cfg.CQLAllowedHosts, DisallowSkipVerify: cfg.CQLDisallowSkipVerify,
 			TLS: console.TLS{Enabled: cfg.CQLTLS, CAFile: cfg.CQLCAFile, SkipVerify: cfg.CQLSkipVerify},
 		},
 		UI: webui.FS(), AuthMounts: cfg.AuthMounts, PublicURL: cfg.PublicURL, OIDCRole: cfg.OIDCRole,

@@ -356,6 +356,10 @@ type loginWorld struct {
 	consoleDir   string
 	maxConsoles  int
 	ticketTTL    time.Duration
+	sessionIdle  time.Duration
+	consoleIdle  time.Duration
+	reapEvery    time.Duration
+	stopReaper   context.CancelFunc
 	ticket       string
 	ws           *websocket.Conn
 	wsCancel     context.CancelFunc
@@ -385,6 +389,9 @@ func (s *syncBuffer) String() string {
 const publicURL = "https://leaseway.example.com"
 
 func (w *loginWorld) startApp() error {
+	if w.stopReaper != nil {
+		w.stopReaper()
+	}
 	if w.app != nil {
 		w.app.Close()
 	}
@@ -392,7 +399,11 @@ func (w *loginWorld) startApp() error {
 	if err != nil {
 		return err
 	}
-	store, err := session.NewStore(session.Options{IdleTimeout: 30 * time.Minute, MaxLifetime: 8 * time.Hour})
+	idle := 30 * time.Minute
+	if w.sessionIdle > 0 {
+		idle = w.sessionIdle
+	}
+	store, err := session.NewStore(session.Options{IdleTimeout: idle, MaxLifetime: 8 * time.Hour})
 	if err != nil {
 		return err
 	}
@@ -427,8 +438,8 @@ func (w *loginWorld) startApp() error {
 		}
 	}
 	w.logs = &syncBuffer{}
-	w.app = httptest.NewServer(web.Handler(web.Deps{
-		Auth: vc, Store: store, SecureCookie: w.secure, MaxLeases: w.maxLeases,
+	application := web.New(web.Deps{
+		Auth: vc, Store: store, SecureCookie: w.secure, MaxLeases: w.maxLeases, ReapEvery: w.reapEvery,
 		Log:        slog.New(slog.NewJSONHandler(w.logs, nil)),
 		AuthMounts: cfg.AuthMounts, PublicURL: cfg.PublicURL, OIDCRole: w.oidcRole,
 		Console: web.ConsoleDeps{
@@ -438,8 +449,17 @@ func (w *loginWorld) startApp() error {
 			},
 			Clusters: cfg.Clusters, TLS: console.TLS{CAFile: w.serverCA},
 			MaxPerSession: w.maxConsoles, TicketTTL: w.ticketTTL, AllowedHosts: w.allowedHosts, DisallowSkipVerify: w.noSkip, AllowUpload: w.allowUpload,
+			IdleTimeout: w.consoleIdle,
 		},
-	}))
+	})
+	w.app = httptest.NewServer(application.Handler())
+	// Only scenarios that set a sweep interval run the reaper, so the others
+	// stay deterministic.
+	if w.reapEvery > 0 {
+		var ctx context.Context
+		ctx, w.stopReaper = context.WithCancel(context.Background())
+		application.StartReaper(ctx)
+	}
 	return nil
 }
 
@@ -543,6 +563,9 @@ func initLoginSteps(sc *godog.ScenarioContext) {
 	})
 	// Closing twice is harmless, so teardown is safe after an early failure.
 	sc.After(func(ctx context.Context, _ *godog.Scenario, _ error) (context.Context, error) {
+		if w.stopReaper != nil {
+			w.stopReaper()
+		}
 		if w.wsCancel != nil {
 			w.wsCancel()
 		}
@@ -675,6 +698,40 @@ func initLoginSteps(sc *godog.ScenarioContext) {
 			return fmt.Errorf("old session returned %d, want 401", status)
 		}
 		return nil
+	})
+	sc.Step(`^sessions idle out after (\d+) milliseconds and are swept every (\d+) milliseconds$`, func(idle, every int) {
+		w.sessionIdle = time.Duration(idle) * time.Millisecond
+		w.reapEvery = time.Duration(every) * time.Millisecond
+	})
+	sc.Step(`^consoles close after (\d+) milliseconds without typing$`, func(ms int) { w.consoleIdle = time.Duration(ms) * time.Millisecond })
+	sc.Step(`^I keep using the session for (\d+) milliseconds$`, func(ms int) error {
+		end := time.Now().Add(time.Duration(ms) * time.Millisecond)
+		for time.Now().Before(end) {
+			if status, err := w.whoami(w.cookie); err != nil || status != http.StatusOK {
+				return fmt.Errorf("session check returned %d, err %v", status, err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return nil
+	})
+	sc.Step(`^I am still signed in$`, func() error {
+		status, err := w.whoami(w.cookie)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("session check returned %d, want 200", status)
+		}
+		return nil
+	})
+	sc.Step(`^the Vault soon revokes the latest token$`, func() error {
+		deadline := time.Now().Add(5 * time.Second)
+		err := w.expectRevoked(-1)
+		for err != nil && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+			err = w.expectRevoked(-1)
+		}
+		return err
 	})
 	sc.Step(`^the Vault has revoked the latest token$`, func() error { return w.expectRevoked(-1) })
 	sc.Step(`^the Vault has revoked the first token$`, func() error { return w.expectRevoked(0) })

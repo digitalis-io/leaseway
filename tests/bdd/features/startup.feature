@@ -58,6 +58,17 @@ Feature: Startup configuration
       | 30m  | -1h | refused  |
       | soon | 8h  | refused  |
 
+  Scenario Outline: The console idle time is a duration, and zero turns it off
+    When I start with the console idle time "<idle>"
+    Then the service is <outcome>
+
+    Examples:
+      | idle | outcome  |
+      | 15m  | accepted |
+      | 0    | accepted |
+      | -5m  | refused  |
+      | soon | refused  |
+
   Scenario Outline: Sign-in methods in the settings
     When I start with the sign-in methods "<methods>"
     Then the service is <outcome>

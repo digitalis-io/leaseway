@@ -166,6 +166,14 @@ func (s *Store) Reap() []Session {
 	return out
 }
 
+// Has reports whether the store still holds the session, expired or not.
+func (s *Store) Has(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.m[id]
+	return ok
+}
+
 func (s *Store) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

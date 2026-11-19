@@ -54,6 +54,8 @@ type Deps struct {
 	Leases *lease.Store
 	// Console says how to start a console.
 	Console ConsoleDeps
+	// ReapEvery is how often expired sessions are swept; 0 means 30 seconds.
+	ReapEvery time.Duration
 	// MaxLeases limits credentials per session when Leases is nil; 0 means 20.
 	MaxLeases int
 }
@@ -66,8 +68,20 @@ type server struct {
 	policy   console.Policy
 }
 
-// Handler returns the application routes.
-func Handler(d Deps) http.Handler {
+// App is the server: its routes and the housekeeping that runs beside them.
+type App struct {
+	s *server
+	h http.Handler
+}
+
+// Handler returns the routes of the application.
+func (a *App) Handler() http.Handler { return a.h }
+
+// Handler returns the application routes, without the background reaper.
+func Handler(d Deps) http.Handler { return New(d).Handler() }
+
+// New builds the application from its dependencies.
+func New(d Deps) *App {
 	if d.Log == nil {
 		d.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -113,14 +127,16 @@ func Handler(d Deps) http.Handler {
 	// Everything else is a file of the app. Registered last so any API path
 	// above wins.
 	mux.HandleFunc("GET /", s.ui)
-	return mux
+	return &App{s: s, h: mux}
 }
 
 // Run serves until ctx is cancelled, then shuts down gracefully.
 func Run(ctx context.Context, cfg config.Config, d Deps) error {
+	app := New(d)
+	app.StartReaper(ctx)
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           Handler(d),
+		Handler:           app.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)

@@ -154,3 +154,29 @@ func (s *Store) SetClient(sessionID, id string, m *certs.Material) bool {
 	s.m[sessionID][id] = l
 	return true
 }
+
+// Purge forgets credentials Vault has already expired, and those of sessions
+// keep says are gone. It returns how many of each it dropped. Credentials of a
+// vanished session cannot be revoked from here, as their token went with the
+// session; they end when their lease does.
+func (s *Store) Purge(keep func(sessionID string) bool) (expired, orphaned int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for sid, mine := range s.m {
+		if !keep(sid) {
+			orphaned += len(mine)
+			delete(s.m, sid)
+			continue
+		}
+		for id, l := range mine {
+			if !s.live(l) {
+				delete(mine, id)
+				expired++
+			}
+		}
+		if len(mine) == 0 {
+			delete(s.m, sid)
+		}
+	}
+	return expired, orphaned
+}

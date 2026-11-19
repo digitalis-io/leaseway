@@ -131,3 +131,34 @@ func TestConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPurge(t *testing.T) {
+	c := newClock()
+	s := lease.NewStore(5, c.now)
+	short, _ := s.Add("live", mk(c, time.Second))
+	long, _ := s.Add("live", mk(c, time.Hour))
+	s.Add("gone", mk(c, time.Hour))
+	s.Add("gone", mk(c, time.Hour))
+	c.add(time.Minute)
+
+	expired, orphaned := s.Purge(func(id string) bool { return id == "live" })
+	if expired != 1 || orphaned != 2 {
+		t.Fatalf("expired %d orphaned %d, want 1 and 2", expired, orphaned)
+	}
+	if _, ok := s.Get("live", short.ID); ok {
+		t.Fatal("expired credential kept")
+	}
+	if _, ok := s.Get("live", long.ID); !ok {
+		t.Fatal("live credential dropped")
+	}
+	if got := s.DropSession("gone"); len(got) != 0 {
+		t.Fatalf("orphaned session still holds %d credentials", len(got))
+	}
+}
+
+func TestPurgeNothing(t *testing.T) {
+	s := lease.NewStore(5, nil)
+	if e, o := s.Purge(func(string) bool { return true }); e != 0 || o != 0 {
+		t.Fatalf("purged %d, %d from an empty store", e, o)
+	}
+}

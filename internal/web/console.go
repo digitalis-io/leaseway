@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -22,6 +23,8 @@ import (
 
 // ConsoleDeps tells the server how to start a console.
 type ConsoleDeps struct {
+	// IdleTimeout ends a console that has had no typing for this long; 0 turns it off.
+	IdleTimeout time.Duration
 	// Engines runs the client program of each kind of database.
 	Engines console.Engines
 	// Clusters are the named places a console can connect to.
@@ -40,11 +43,12 @@ type ConsoleDeps struct {
 }
 
 const (
-	maxFrame      = 64 << 10
-	pingEvery     = 30 * time.Second
-	maxTermSize   = 1000
-	closeGrace    = 5 * time.Second
-	revokeTimeout = 15 * time.Second
+	maxFrame          = 64 << 10
+	pingEvery         = 30 * time.Second
+	sessionTouchEvery = 10 * time.Second
+	maxTermSize       = 1000
+	closeGrace        = 5 * time.Second
+	revokeTimeout     = 15 * time.Second
 )
 
 // issueTicket gives the browser a one-time pass to open a console on one of
@@ -321,6 +325,8 @@ func (s *server) console(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(maxFrame)
 	var proc *console.Process
+	var lastInput atomic.Int64
+	lastInput.Store(time.Now().UnixNano())
 	defer func() {
 		why := func() string { reasonMu.Lock(); defer reasonMu.Unlock(); return reason }()
 		if proc != nil {
@@ -397,6 +403,10 @@ func (s *server) console(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	if idle := s.Console.IdleTimeout; idle > 0 {
+		go s.watchIdle(ctx, idle, &lastInput, stop)
+	}
+	touched := time.Now()
 	for { // browser input to the terminal
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
@@ -405,6 +415,16 @@ func (s *server) console(w http.ResponseWriter, r *http.Request) {
 		}
 		switch typ {
 		case websocket.MessageBinary:
+			now := time.Now()
+			lastInput.Store(now.UnixNano())
+			// Typing is activity: it keeps the session from idling out under a busy console.
+			if now.Sub(touched) > sessionTouchEvery {
+				touched = now
+				if _, live := s.Store.Get(sess.ID); !live {
+					stop("session expired")
+					return
+				}
+			}
 			if _, err := proc.Write(data); err != nil {
 				stop("console exited")
 				return
@@ -485,4 +505,25 @@ func clientSource(c *certs.Source) string {
 // features tells the page which optional abilities this server has.
 func (s *server) features(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"cert_upload": s.Console.AllowUpload})
+}
+
+// watchIdle ends the console once nothing has been typed for idle.
+func (s *server) watchIdle(ctx context.Context, idle time.Duration, last *atomic.Int64, stop func(string)) {
+	every := idle / 4
+	if every < 10*time.Millisecond {
+		every = 10 * time.Millisecond
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if time.Since(time.Unix(0, last.Load())) >= idle {
+				stop("idle")
+				return
+			}
+		}
+	}
 }

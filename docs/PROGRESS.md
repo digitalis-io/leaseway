@@ -36,7 +36,7 @@ Leaseway signs a user in to OpenBao or Vault, issues dynamic database credential
 | 9 Process manager | Done. |
 | 10 Tickets | Done. |
 | 11 WebSocket bridge | Done. |
-| 12 Reaper | **Not started.** Expired sessions and orphaned credentials are only cleaned up when touched. No idle timeout for consoles. |
+| 12 Reaper | **Done.** Every 30 seconds expired sessions are ended like a sign-out (consoles stop, token revoked, which takes its credentials), and credentials Vault already expired are forgotten. `-console-idle` (default 15m, 0 turns it off) closes a console nobody types in and gives the credential back. Typing counts as session activity. |
 | 13 Logout cascade | Done in effect: sign-out stops consoles, forgets credentials and revokes the token. |
 | 14 Hardening | **Not started.** No security headers or content security policy yet. |
 | 15 Web app | Done, including the cluster picker and certificate forms. |
@@ -78,9 +78,8 @@ Leaseway signs a user in to OpenBao or Vault, issues dynamic database credential
 
 ## Next
 
-1. Reaper: expire sessions, drop orphaned credentials, idle timeout for consoles.
-2. Hardening: security headers, content security policy, token renewal while a session is active.
-3. CI.
-4. README in the project style, and a published image.
-5. A CA file setting for the Vault connection.
-6. PostgreSQL client certificates and a real test against a PostgreSQL server that requires them, then further engines.
+1. Hardening: security headers, content security policy, token renewal while a session is active.
+2. CI.
+3. README in the project style, and a published image.
+4. A CA file setting for the Vault connection.
+5. PostgreSQL client certificates and a real test against a PostgreSQL server that requires them, then further engines.
