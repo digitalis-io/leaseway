@@ -104,21 +104,27 @@ input {
   padding: 8px 0; border-bottom: 1px solid var(--line);
 }
 
-/* ---- leases: the draining bar is the lease made visible ---- */
-.leases { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+/* ---- leases: one compact row each; the draining bar is the lease made visible ---- */
+.leases { display: grid; gap: 6px; }
 .lease {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 14px 14px 12px; --state: var(--lease);
+  padding: 8px 12px 0; --state: var(--lease);
 }
 .lease[data-state="ending"] { --state: var(--warn); }
 .lease[data-state="expired"] { --state: var(--danger); }
-.lease-head { display: flex; justify-content: space-between; gap: 12px; }
-.lease-role { font-weight: 650; }
-.username { color: var(--ink-soft); word-break: break-all; }
-.time { font-size: 18px; font-weight: 600; color: var(--state); white-space: nowrap; }
-.bar-track { height: 4px; background: var(--line); border-radius: 2px; margin: 12px 0; overflow: hidden; }
+.lease-head { display: contents; }
+.lease-head > div:first-child { order: 1; flex: 1 1 200px; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+.lease-role { font-weight: 650; white-space: nowrap; }
+.username { color: var(--ink-soft); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.target { order: 2; flex: 1 1 200px; margin: 0; }
+.time { order: 3; font-size: 15px; font-weight: 600; color: var(--state); white-space: nowrap; }
+.actions { order: 4; }
+.actions button { padding: 6px 12px; font-size: 13px; }
+.bar-track { order: 5; flex: 0 0 calc(100% + 24px); margin: 6px -12px 0; height: 3px; background: var(--line); overflow: hidden; border-radius: 0 0 var(--radius) var(--radius); }
 .bar { height: 100%; background: var(--state); transition: width 1s linear, background-color 0.4s; }
-.actions { display: flex; gap: 8px; }
+.client-note, .target-form { order: 6; flex: 1 1 100%; }
+.actions { display: flex; gap: 6px; }
 
 /* ---- consoles ---- */
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -135,7 +141,7 @@ input {
 .panes { background: var(--term); border-radius: var(--radius); overflow: hidden; }
 .panes:empty { display: none; }
 /* Padding sits on .xterm because the fit addon subtracts the terminal element's own padding. */
-.pane { height: 420px; }
+.pane { height: clamp(420px, calc(100vh - 220px), 1000px); }
 .pane .xterm { padding: 10px 6px 6px 12px; }
 
 @media (max-width: 760px) {
@@ -172,9 +178,9 @@ input {
 .manual button { justify-self: start; margin-top: 6px; }
 
 /* ---- where the console connects ---- */
-.target { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; color: var(--ink-soft); font-size: 13px; }
+.target { display: flex; align-items: baseline; justify-content: flex-start; gap: 8px; color: var(--ink-soft); font-size: 13px; }
 button.link { border: 0; background: transparent; padding: 2px 4px; color: var(--lease); font-size: 13px; text-decoration: underline; }
-.target-form { display: grid; gap: 8px; margin-bottom: 10px; padding-top: 4px; }
+.target-form { display: grid; gap: 8px; margin-bottom: 8px; padding-top: 4px; }
 .target-fields { display: grid; grid-template-columns: 1fr 88px; gap: 6px; }
 .target-form input:not([type="checkbox"]) { font-family: var(--mono); font-size: 13px; padding: 8px 10px; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
@@ -190,4 +196,5 @@ button.link { border: 0; background: transparent; padding: 2px 4px; color: var(-
 .client select { font: 500 14px var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink); }
 .file { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
 .file input { font-size: 12px; padding: 6px 8px; }
-.client-note { color: var(--ink-soft); font-size: 12px; margin: -4px 0 8px; }
+.client-note { color: var(--ink-soft); font-size: 12px; margin: 0; }
+.client-note:empty { display: none; }
