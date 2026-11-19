@@ -85,6 +85,9 @@ input {
 .form-error { color: var(--danger); font-size: 14px; }
 .login-form .form-error { margin-top: 8px; }
 
+.brand { margin-top: 48px; opacity: 0.85; }
+.brand img { display: block; }
+
 /* ---- shell ---- */
 .topbar {
   display: flex; align-items: center; justify-content: space-between;

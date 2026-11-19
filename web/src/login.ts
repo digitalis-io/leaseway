@@ -53,6 +53,11 @@ export function showLogin(root: HTMLElement, onSignedIn: (username: string) => v
       h("h1", { class: "wordmark", text: "Leaseway" }),
       h("p", { class: "lede", text: "Sign in with your OpenBao or Vault account to get short-lived database credentials." }),
       body,
+      h(
+        "footer",
+        { class: "brand" },
+        h("a", { attrs: { href: "https://digitalis.io", target: "_blank", rel: "noopener" } }, h("img", { attrs: { src: "/digitalis.png", alt: "Digitalis.io", width: "96", height: "39" } })),
+      ),
     ),
   );
 
