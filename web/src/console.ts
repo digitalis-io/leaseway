@@ -24,7 +24,7 @@ export class ConsoleSession {
       fontSize: 14,
       cursorBlink: true,
       scrollback: 5000,
-      theme: { background: "#11151b", foreground: "#d7dee7", cursor: "#6cc4e0", selectionBackground: "#2c4a5c" },
+      theme: { background: "#0a1330", foreground: "#dfe6f3", cursor: "#80d6f6", selectionBackground: "#2a3d78" },
     });
     this.term.loadAddon(this.fit);
     this.term.open(host);

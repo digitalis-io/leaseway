@@ -700,7 +700,12 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
     h(
       "header",
       { class: "topbar" },
-      h("span", { class: "wordmark", text: "Leaseway" }),
+      h(
+        "div",
+        { class: "brandmark" },
+        h("img", { attrs: { src: "/digitalis.png", alt: "Digitalis.io", width: "84", height: "34" } }),
+        h("span", { class: "wordmark", text: "Leaseway" }),
+      ),
       h("div", { class: "who" }, h("span", { class: "mono", testid: "app:username", text: username }), signOut),
     ),
     notice,
@@ -711,7 +716,7 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
       h(
         "div",
         { class: "work" },
-        h("section", { attrs: { "aria-labelledby": "leases-h" } }, h("h2", { text: "Credentials", attrs: { id: "leases-h" } }), leaseEmpty, leaseList),
+        h("section", { class: "credentials", attrs: { "aria-labelledby": "leases-h" } }, h("h2", { text: "Credentials", attrs: { id: "leases-h" } }), leaseEmpty, leaseList),
         h("section", { class: "consoles", attrs: { "aria-labelledby": "consoles-h" } }, h("h2", { text: "Consoles", attrs: { id: "consoles-h" } }), tabBar, banner, consoleEmpty, panes),
       ),
     ),

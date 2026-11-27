@@ -1,4 +1,4 @@
-import "@fontsource-variable/hanken-grotesk";
+import "@fontsource-variable/space-grotesk";
 import "@fontsource-variable/jetbrains-mono";
 import "./style.css";
 import { api } from "./api";
