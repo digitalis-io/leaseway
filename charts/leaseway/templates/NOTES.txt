@@ -1,0 +1,29 @@
+Leaseway is starting. Check it with:
+
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "leaseway.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "leaseway.fullname" . }} -f
+
+{{- if .Values.ingress.enabled }}
+
+Open {{ .Values.config.publicUrl | default (printf "https://%s" .Values.ingress.host) }}
+{{- else }}
+
+Reach it locally with:
+
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "leaseway.fullname" . }} 8080:{{ .Values.service.port }}
+  open {{ if .Values.tls.existingSecret }}https{{ else }}http{{ end }}://localhost:8080
+{{- end }}
+
+{{- if .Values.config.publicUrl }}
+
+For single sign-on, add this redirect URI to the OIDC role in Vault and to
+your identity provider:
+
+  {{ trimSuffix "/" .Values.config.publicUrl }}/oidc/callback
+{{- end }}
+
+{{- if not .Values.config.cql.allowedHosts }}
+
+Warning: config.cql.allowedHosts is empty, so users may connect consoles to
+any host the pod can reach.
+{{- end }}

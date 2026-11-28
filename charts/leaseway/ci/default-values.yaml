@@ -1,0 +1,5 @@
+image:
+  repository: leaseway
+  tag: dev
+config:
+  vaultAddr: http://vault.vault.svc:8200

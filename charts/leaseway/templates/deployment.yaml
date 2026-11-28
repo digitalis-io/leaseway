@@ -1,0 +1,199 @@
+{{- $clusters := include "leaseway.clustersConfigMap" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "leaseway.fullname" . }}
+  labels:
+    {{- include "leaseway.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  # Sessions live in one process; never run an old and a new pod side by side.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "leaseway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- if and .Values.clusters (not .Values.clustersExistingConfigMap) }}
+        checksum/clusters: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "leaseway.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "leaseway.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: leaseway
+          image: {{ include "leaseway.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: LEASEWAY_LISTEN
+              value: "0.0.0.0:8080"
+            - name: LEASEWAY_VAULT_ADDR
+              value: {{ required "config.vaultAddr is required" .Values.config.vaultAddr | quote }}
+            {{- if .Values.tls.existingSecret }}
+            - name: LEASEWAY_TLS_CERT
+              value: /tls/tls.crt
+            - name: LEASEWAY_TLS_KEY
+              value: /tls/tls.key
+            {{- else }}
+            # TLS ends at the ingress or service mesh in front of the pod.
+            - name: LEASEWAY_ALLOW_INSECURE_LISTEN
+              value: "true"
+            {{- end }}
+            {{- with .Values.config.publicUrl }}
+            - name: LEASEWAY_PUBLIC_URL
+              value: {{ trimSuffix "/" . | quote }}
+            {{- end }}
+            {{- with .Values.config.authMounts }}
+            - name: LEASEWAY_AUTH_MOUNTS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.oidcRole }}
+            - name: LEASEWAY_OIDC_ROLE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: LEASEWAY_LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            - name: LEASEWAY_SESSION_IDLE
+              value: {{ .Values.config.sessionIdle | quote }}
+            - name: LEASEWAY_SESSION_MAX
+              value: {{ .Values.config.sessionMax | quote }}
+            - name: LEASEWAY_CONSOLE_IDLE
+              value: {{ .Values.config.consoleIdle | quote }}
+            - name: LEASEWAY_MAX_CONSOLES
+              value: {{ .Values.config.maxConsoles | quote }}
+            - name: LEASEWAY_ALLOW_CERT_UPLOAD
+              value: {{ .Values.config.allowCertUpload | quote }}
+            {{- with .Values.config.cql }}
+            {{- if .host }}
+            - name: LEASEWAY_CQL_HOST
+              value: {{ .host | quote }}
+            {{- end }}
+            - name: LEASEWAY_CQL_PORT
+              value: {{ .port | quote }}
+            {{- if .allowedHosts }}
+            - name: LEASEWAY_CQL_ALLOWED_HOSTS
+              value: {{ .allowedHosts | quote }}
+            {{- end }}
+            - name: LEASEWAY_CQL_TLS
+              value: {{ .tls | quote }}
+            {{- if .caFile }}
+            - name: LEASEWAY_CQL_CA_FILE
+              value: {{ .caFile | quote }}
+            {{- end }}
+            - name: LEASEWAY_CQL_DISALLOW_SKIP_VERIFY
+              value: {{ .disallowSkipVerify | quote }}
+            {{- end }}
+            {{- if $clusters }}
+            - name: LEASEWAY_CLUSTERS_FILE
+              value: /etc/leaseway/clusters.yaml
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: {{ include "leaseway.scheme" . }}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: {{ include "leaseway.scheme" . }}
+            periodSeconds: 20
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: {{ include "leaseway.scheme" . }}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $clusters }}
+            - name: clusters
+              mountPath: /etc/leaseway
+              readOnly: true
+            {{- end }}
+            {{- if .Values.certs.existingSecret }}
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+            {{- end }}
+            {{- if .Values.tls.existingSecret }}
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            {{- with .Values.tmp.medium }}
+            medium: {{ . }}
+            {{- end }}
+            sizeLimit: {{ .Values.tmp.sizeLimit }}
+        {{- if $clusters }}
+        - name: clusters
+          configMap:
+            name: {{ $clusters }}
+        {{- end }}
+        {{- if .Values.certs.existingSecret }}
+        - name: certs
+          secret:
+            secretName: {{ .Values.certs.existingSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.tls.existingSecret }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

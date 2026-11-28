@@ -1,0 +1,157 @@
+# Leaseway keeps sign-in sessions, leases and open consoles in memory, so it
+# runs as exactly one replica. The schema rejects any other value.
+replicaCount: 1
+
+image:
+  # Registry and name of the Leaseway image. Override it to use your own
+  # build from `make image`.
+  repository: "ghcr.io/digitalis-io/leaseway"
+  # Defaults to the chart appVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Secrets holding registry credentials, for a private registry.
+imagePullSecrets: []
+
+# Override the chart name in resource names.
+nameOverride: ""
+# Override the full resource name.
+fullnameOverride: ""
+
+config:
+  # Required. Address of OpenBao or Vault, for example https://vault.example.com:8200.
+  vaultAddr: ""
+  # Address the browser uses to reach Leaseway, without a trailing slash. Needed
+  # for single sign-on (the callback is <publicUrl>/oidc/callback) and turns on
+  # Secure cookies when it starts with https://. Required when ingress is enabled.
+  publicUrl: ""
+  # Sign-in methods offered on the login page, as type or type:path, comma
+  # separated (for example "oidc,ldap,userpass"). Empty discovers them from Vault.
+  authMounts: ""
+  # OIDC role to sign in with. Empty uses the mount's default role.
+  oidcRole: ""
+  # debug, info, warn or error.
+  logLevel: info
+  # A session ends after this long without activity.
+  sessionIdle: 30m
+  # A session ends after this long whatever the activity.
+  sessionMax: 8h
+  # A console closes after this long without input.
+  consoleIdle: 15m
+  # Open consoles allowed per session.
+  maxConsoles: 5
+  # Let users paste a client certificate and key in the page. The key then
+  # passes through the browser, so leave this off unless it is needed.
+  allowCertUpload: false
+  cql:
+    # Cassandra host for every console. Empty reads it from Vault or asks the user.
+    host: ""
+    port: 9042
+    # Hosts a user may type: names, *.suffix patterns or CIDR ranges, comma
+    # separated. Empty allows any host, so set this in production.
+    allowedHosts: ""
+    tls: false
+    # CA certificate path inside the pod, for example /certs/ca.crt.
+    caFile: ""
+    # Stop users ticking "skip the certificate check" in the page. On by
+    # default here, unlike the binary; `verify: false` in the clusters file
+    # still applies.
+    disallowSkipVerify: true
+
+# Clusters a console can connect to, in the format of clusters.example.yaml.
+# Paths refer to the pod: certificates from `certs.existingSecret` are at /certs.
+# Rendered into a ConfigMap; leave empty to run without a clusters file.
+clusters: []
+# Use an existing ConfigMap instead of `clusters`. It must hold clusters.yaml.
+clustersExistingConfigMap: ""
+
+certs:
+  # Secret mounted read-only at /certs, holding CA and client certificates that
+  # the clusters file refers to. Create it outside the chart.
+  existingSecret: ""
+
+tls:
+  # Serve HTTPS from the pod with this kubernetes.io/tls Secret. When empty,
+  # Leaseway serves plain HTTP and expects the ingress to terminate TLS.
+  existingSecret: ""
+
+# Extra environment variables, for example SSL_CERT_FILE for a private Vault CA.
+extraEnv: []
+# Extra volumes and mounts, for example a ConfigMap with a Vault CA bundle.
+extraVolumes: []
+extraVolumeMounts: []
+
+# Each console gets a private directory under /tmp holding its credentials and
+# certificates. Memory keeps them off the node's disk; the size counts towards
+# the container's memory limit.
+tmp:
+  medium: Memory
+  sizeLimit: 64Mi
+
+serviceAccount:
+  create: true
+  # Name to use. Defaults to the full name when empty.
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 100
+  runAsGroup: 101
+  fsGroup: 101
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  # Consoles are WebSockets and stay open while idle, so raise the proxy
+  # timeouts above config.consoleIdle. These suit ingress-nginx.
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+  # Host name, for example leaseway.example.com.
+  host: ""
+  # Secret with the certificate for the host. Empty serves the ingress without TLS.
+  tlsSecretName: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# Seconds to let open consoles close before the pod is killed.
+terminationGracePeriodSeconds: 30
+
+networkPolicy:
+  # Allow ingress only on the HTTP port. Egress stays open because Vault and the
+  # database clusters can be anywhere; add egress rules with `egress`.
+  enabled: false
+  # Peers allowed to reach Leaseway, for example the ingress controller namespace.
+  # The `helm test` pod is always allowed. Empty allows any peer.
+  from: []
+  # Egress rules. Empty leaves egress unrestricted.
+  egress: []
+
+# Image for the `helm test` pod, which fetches /healthz. Uses imagePullSecrets.
+testImage: busybox:1.37
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

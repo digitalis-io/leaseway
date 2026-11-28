@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["replicaCount", "image", "config"],
+  "properties": {
+    "replicaCount": {
+      "description": "Sessions, leases and consoles are held in memory, so only one replica is supported.",
+      "const": 1
+    },
+    "image": {
+      "type": "object",
+      "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string"},
+        "tag": {"type": "string"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": ["vaultAddr"],
+      "properties": {
+        "vaultAddr": {"type": "string", "pattern": "^$|^https?://"},
+        "publicUrl": {"type": "string", "pattern": "^$|^https?://[^/]+$"},
+        "authMounts": {"type": "string"},
+        "oidcRole": {"type": "string"},
+        "logLevel": {"enum": ["debug", "info", "warn", "error"]},
+        "sessionIdle": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)([0-9]+(ms|s|m|h))*$"},
+        "sessionMax": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)([0-9]+(ms|s|m|h))*$"},
+        "consoleIdle": {"type": "string", "pattern": "^0$|^[0-9]+(ms|s|m|h)([0-9]+(ms|s|m|h))*$"},
+        "maxConsoles": {"type": "integer", "minimum": 1},
+        "allowCertUpload": {"type": "boolean"},
+        "cql": {
+          "type": "object",
+          "properties": {
+            "host": {"type": "string"},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "allowedHosts": {"type": "string"},
+            "tls": {"type": "boolean"},
+            "caFile": {"type": "string"},
+            "disallowSkipVerify": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "clusters": {"type": "array", "items": {"type": "object"}},
+    "clustersExistingConfigMap": {"type": "string"},
+    "certs": {"type": "object", "properties": {"existingSecret": {"type": "string"}}},
+    "tls": {"type": "object", "properties": {"existingSecret": {"type": "string"}}},
+    "extraEnv": {"type": "array"},
+    "extraVolumes": {"type": "array"},
+    "extraVolumeMounts": {"type": "array"},
+    "tmp": {
+      "type": "object",
+      "properties": {
+        "medium": {"enum": ["", "Memory"]},
+        "sizeLimit": {"type": "string"}
+      }
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "type": {"enum": ["ClusterIP", "NodePort", "LoadBalancer"]},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"type": "string"},
+        "annotations": {"type": "object"},
+        "host": {"type": "string"},
+        "tlsSecretName": {"type": "string"}
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "from": {"type": "array"},
+        "egress": {"type": "array"}
+      }
+    },
+    "testImage": {"type": "string", "minLength": 1},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0}
+  }
+}

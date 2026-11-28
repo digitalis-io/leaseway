@@ -1,0 +1,9 @@
+.git
+bin
+**/node_modules
+web/dist
+web/test-results
+web/.features-gen
+web/playwright-report
+docs
+charts

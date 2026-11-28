@@ -1,0 +1,19 @@
+# Copy to clusters.yaml and adjust. Paths are as the server sees them; with the
+# container, mount your certificates at /certs.
+clusters:
+  - name: my-cassandra
+    engine: cassandra
+    address: 10.0.0.10:9042
+    # Optional: serve only the credentials of this Vault mount and connection.
+    # match: {mount: database, connection: my-cassandra}
+    tls:
+      enabled: true
+      # cqlai checks the server certificate against the IP it connects to, so a
+      # verified connection needs an IP SAN. Without one, set verify to false:
+      # the connection stays encrypted but the server is not checked.
+      verify: true
+      ca_file: /certs/ca.crt
+      client:
+        source: files        # files | vault_kv | vault_pki | upload
+        cert_file: /certs/client.crt
+        key_file: /certs/client.key

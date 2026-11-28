@@ -1,0 +1,15 @@
+apiVersion: v2
+name: leaseway
+description: Short-lived database credentials and browser consoles from OpenBao or Vault.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://digitalis.io
+maintainers:
+  - name: Digitalis.io
+    url: https://digitalis.io
+keywords:
+  - vault
+  - openbao
+  - cassandra
+  - postgresql

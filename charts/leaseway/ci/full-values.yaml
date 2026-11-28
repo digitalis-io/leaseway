@@ -1,0 +1,43 @@
+image:
+  repository: registry.example.com/leaseway
+  tag: "0.1.0"
+config:
+  vaultAddr: https://vault.example.com:8200
+  publicUrl: https://leaseway.example.com
+  authMounts: oidc,ldap
+  oidcRole: leaseway
+  cql:
+    allowedHosts: "*.cassandra.svc,10.0.0.0/8"
+    tls: true
+    caFile: /certs/ca.crt
+clusters:
+  - name: prod-cassandra
+    engine: cassandra
+    address: 10.0.0.10:9042
+    tls:
+      enabled: true
+      verify: true
+      ca_file: /certs/ca.crt
+      client:
+        source: files
+        cert_file: /certs/client.crt
+        key_file: /certs/client.key
+certs:
+  existingSecret: leaseway-certs
+tls:
+  existingSecret: leaseway-tls
+ingress:
+  enabled: true
+  className: nginx
+  host: leaseway.example.com
+  tlsSecretName: leaseway-ingress-tls
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+networkPolicy:
+  enabled: true
+  from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
