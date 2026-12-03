@@ -46,8 +46,9 @@ func run() error {
 		Auth: vc, Store: store, Log: log, SecureCookie: cfg.SecureCookies(),
 		Console: web.ConsoleDeps{
 			Engines: console.Engines{
-				console.EngineCassandra: console.Cassandra{Binary: cfg.CQLAIPath},
-				console.EnginePostgres:  console.Postgres{Binary: cfg.PSQLPath},
+				console.EngineCassandra:  console.Cassandra{Binary: cfg.CQLAIPath},
+				console.EnginePostgres:   console.Postgres{Binary: cfg.PSQLPath},
+				console.EngineKubernetes: console.Kubernetes{Shell: cfg.KubeShell},
 			},
 			IdleTimeout: cfg.ConsoleIdle, Clusters: cfg.Clusters, AllowUpload: cfg.AllowCertUpload, MaxPerSession: cfg.MaxConsoles, AllowedHosts: cfg.CQLAllowedHosts, DisallowSkipVerify: cfg.CQLDisallowSkipVerify,
 			TLS: console.TLS{Enabled: cfg.CQLTLS, CAFile: cfg.CQLCAFile, SkipVerify: cfg.CQLSkipVerify},

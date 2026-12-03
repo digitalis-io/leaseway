@@ -140,8 +140,9 @@ resources:
 terminationGracePeriodSeconds: 30
 
 networkPolicy:
-  # Allow ingress only on the HTTP port. Egress stays open because Vault and the
-  # database clusters can be anywhere; add egress rules with `egress`.
+  # Allow ingress only on the HTTP port. Egress stays open because Vault, the
+  # database clusters and the Kubernetes API servers can be anywhere; add egress
+  # rules with `egress`.
   enabled: false
   # Peers allowed to reach Leaseway, for example the ingress controller namespace.
   # The `helm test` pod is always allowed. Empty allows any peer.

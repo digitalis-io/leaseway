@@ -19,6 +19,7 @@ import (
 	"github.com/digitalis-io/leaseway/internal/cluster"
 	"github.com/digitalis-io/leaseway/internal/console"
 	"github.com/digitalis-io/leaseway/internal/logging"
+	"github.com/digitalis-io/leaseway/internal/vault"
 )
 
 // ConsoleDeps tells the server how to start a console.
@@ -80,6 +81,7 @@ func (s *server) issueTicket(w http.ResponseWriter, r *http.Request) {
 		SkipVerify bool       `json:"skip_verify"`
 		Client     *clientReq `json:"client"`
 	}
+	kube := l.Kind == vault.MountKubernetes
 	if r.ContentLength != 0 {
 		r.Body = http.MaxBytesReader(w, r.Body, maxTicketBody)
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -98,13 +100,29 @@ func (s *server) issueTicket(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "There is no cluster called "+in.Cluster+".")
 			return
 		}
+		if (p.Engine == console.EngineKubernetes) != kube {
+			writeError(w, http.StatusBadRequest, "The cluster "+in.Cluster+" does not take this kind of credential.")
+			return
+		}
 		l.Target = p.Target()
 	case in.Host != "":
+		if kube {
+			// A token only fits an API server; the browser cannot pick otherwise.
+			if in.Engine != "" && in.Engine != console.EngineKubernetes {
+				writeError(w, http.StatusBadRequest, "A Kubernetes credential only opens a Kubernetes console.")
+				return
+			}
+			in.Engine, in.TLS, in.Database = console.EngineKubernetes, true, ""
+		}
 		if in.Engine == "" {
 			in.Engine = l.Target.Engine
 		}
 		if in.Engine == "" {
 			in.Engine = console.EngineCassandra
+		}
+		if !kube && !console.IsDatabase(in.Engine) {
+			writeError(w, http.StatusBadRequest, "Database credentials only open a database console.")
+			return
 		}
 		if !console.ValidEngine(in.Engine) || s.Console.Engines[in.Engine] == nil {
 			writeError(w, http.StatusBadRequest, "No console is available for that kind of database.")
@@ -139,14 +157,19 @@ func (s *server) issueTicket(w http.ResponseWriter, r *http.Request) {
 		l.Target = console.Target{Engine: in.Engine, Database: in.Database, Host: in.Host, Port: in.Port, TLS: in.TLS, SkipVerify: in.SkipVerify, Source: "user"}
 	}
 	if !l.Target.Known() {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
-			"error":        "Where is the database? Enter its host and port.",
-			"needs_target": true,
-		})
+		msg := "Where is the database? Enter its host and port."
+		if kube {
+			msg = "Where is the Kubernetes API server? Enter its host and port."
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": msg, "needs_target": true})
 		return
 	}
 
 	// The certificate the database wants, if any.
+	if in.Client != nil && kube {
+		writeError(w, http.StatusBadRequest, "A Kubernetes console signs in with its token, not a client certificate.")
+		return
+	}
 	if in.Client != nil {
 		src, status, msg := s.userCertSource(in.Cluster != "", in.Host != "", l.Target, in.Client)
 		if msg != "" {
@@ -347,7 +370,7 @@ func (s *server) console(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proc, err = console.Start(eng, console.Spec{
-		Host: l.Target.Host, Port: l.Target.Port, Database: l.Target.Database,
+		Host: l.Target.Host, Port: l.Target.Port, Database: l.Target.Database, Namespace: l.Namespace,
 		Username: l.Username, Password: l.Password,
 		TLS: s.tlsFor(l.Target), Client: l.Client,
 	})
@@ -356,7 +379,7 @@ func (s *server) console(w http.ResponseWriter, r *http.Request) {
 		stop("could not start the console")
 		return
 	}
-	s.Log.Info("console opened", "user", sess.Username, "mount", l.Mount, "role", l.Role, "db_user", l.Username)
+	s.Log.Info("console opened", "user", sess.Username, "mount", l.Mount, "role", l.Role, "engine", l.Target.Engine, "db_user", l.Username)
 
 	// Every way a console can end reaches stop, which cancels ctx.
 	expiry := time.AfterFunc(time.Until(l.ExpiresAt), func() { stop("credentials expired") })
@@ -468,6 +491,10 @@ func (s *server) endConsole(sessionID, leaseID, why string) {
 func (s *server) tlsFor(t console.Target) console.TLS {
 	if t.Source == "cluster" {
 		return console.TLS{Enabled: t.TLS, CAFile: t.CAFile, SkipVerify: t.SkipVerify}
+	}
+	// The server-wide settings are for databases, not API servers.
+	if t.Engine == console.EngineKubernetes {
+		return console.TLS{Enabled: true, CAData: t.CAData, SkipVerify: t.SkipVerify}
 	}
 	return console.TLS{Enabled: t.TLS, CAFile: s.Console.TLS.CAFile, SkipVerify: t.SkipVerify || s.Console.TLS.SkipVerify}
 }

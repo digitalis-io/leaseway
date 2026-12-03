@@ -1,4 +1,4 @@
-import { api, ApiError, type ClientRequest, type ClusterInfo, type ConsoleRequest, type Engine, type Features, type Lease, type Target } from "./api";
+import { api, ApiError, type ClientRequest, type ClusterInfo, type ConsoleRequest, type Engine, type Features, type Lease, type Mount, type MountType, type Target } from "./api";
 import { ConsoleSession } from "./console";
 import { clear, h } from "./dom";
 import { formatRemaining, WARN_MS } from "./time";
@@ -10,9 +10,14 @@ const MOUNT_PATH = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
 const ENGINES: { id: Engine; label: string; port: number }[] = [
   { id: "cassandra", label: "Cassandra", port: 9042 },
   { id: "postgres", label: "PostgreSQL", port: 5432 },
+  { id: "kubernetes", label: "Kubernetes", port: 6443 },
 ];
 const engineLabel = (e: Engine | undefined) => ENGINES.find((x) => x.id === e)?.label ?? "Database";
 const DATABASE_NAME = /^[A-Za-z0-9_.$-]{1,63}$/;
+const NAMESPACE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
+
+// A credential opens only consoles of its own kind.
+const fitsKind = (engine: Engine, kind: MountType) => (engine === "kubernetes") === (kind === "kubernetes");
 
 function splitAddress(address: string): [string, number] {
   const i = address.lastIndexOf(":");
@@ -136,11 +141,11 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
   // ---- roles -------------------------------------------------------------
   const rolesBox = h("div", { class: "roles", testid: "roles:list" });
 
-  const requestCredentials = async (mount: string, role: string, btn: HTMLButtonElement) => {
+  const requestCredentials = async (mount: string, role: string, btn: HTMLButtonElement, kube?: { namespace: string }) => {
     hush();
     btn.disabled = true;
     try {
-      const lease = await guard(() => api.createLease(mount, role));
+      const lease = await guard(() => api.createLease(mount, role, kube));
       if (lease) {
         addLease(lease);
         say(`Credentials for ${role} are ready.`, "info");
@@ -152,7 +157,16 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
 
   // Shown when the server will not list mounts or roles for this account: the
   // user types what they were given. With a fixed mount only the role is asked.
-  const manualForm = (fixedMount?: string): HTMLElement => {
+  const manualForm = (fixedMount?: string, fixedType?: MountType): HTMLElement => {
+    const kind = h("select", { testid: "roles:manual-kind", attrs: { name: "kind", "aria-label": "Kind of credential" } });
+    kind.append(h("option", { text: "Database", attrs: { value: "database" } }), h("option", { text: "Kubernetes", attrs: { value: "kubernetes" } }));
+    kind.value = fixedType ?? "database";
+    const namespace = namespaceInput("roles:manual-namespace");
+    const syncKind = () => {
+      namespace.hidden = kind.value !== "kubernetes";
+    };
+    kind.addEventListener("change", syncKind);
+    syncKind();
     const mount = h("input", {
       testid: "roles:manual-mount",
       attrs: { name: "mount", value: "database", "aria-label": "Mount path", autocomplete: "off", spellcheck: "false" },
@@ -175,33 +189,40 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
             error.hidden = true;
             const m = (fixedMount ?? mount.value).trim().replace(/^\/+|\/+$/g, "");
             const r = role.value.trim();
+            const kube = kind.value === "kubernetes";
+            const ns = namespace.value.trim();
             const problem = !r
               ? "Enter a role name."
               : !ROLE_NAME.test(r)
                 ? "Role names use letters, digits and . _ @ : + - only."
                 : !MOUNT_PATH.test(m) || m.includes("..")
                   ? "Enter the mount path, for example database."
-                  : "";
+                  : kube && ns && !NAMESPACE.test(ns)
+                    ? "Namespaces use lower-case letters, digits and - only."
+                    : "";
             if (problem) {
               error.textContent = problem;
               error.hidden = false;
               return;
             }
-            void requestCredentials(m, r, btn);
+            void requestCredentials(m, r, btn, kube ? { namespace: ns } : undefined);
           },
         },
       },
+      fixedType ? null : h("label", { text: "Kind" }),
+      fixedType ? null : kind,
       fixedMount ? null : h("label", { text: "Mount" }),
       fixedMount ? null : mount,
       h("label", { text: "Role" }),
       role,
+      namespace,
       error,
       btn,
     );
   };
 
   const loadRoles = async () => {
-    let mounts: { path: string }[] | undefined;
+    let mounts: Mount[] | undefined;
     try {
       mounts = await api.mounts();
     } catch (e) {
@@ -212,33 +233,35 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
           h(
             "section",
             { class: "mount", testid: "roles:manual" },
-            h("p", { class: "empty", testid: "roles:denied", text: "Your account cannot list database mounts. Type the mount and role you were given." }),
+            h("p", { class: "empty", testid: "roles:denied", text: "Your account cannot list secrets mounts. Type the mount and role you were given." }),
             manualForm(),
           ),
         );
       } else {
-        say(e instanceof Error ? e.message : "Could not load database mounts.");
+        say(e instanceof Error ? e.message : "Could not load secrets mounts.");
       }
       return;
     }
     clear(rolesBox);
     if (mounts.length === 0) {
-      rolesBox.append(h("p", { class: "empty", text: "No database mounts are available to your account." }));
+      rolesBox.append(h("p", { class: "empty", text: "No database or Kubernetes mounts are available to your account." }));
       return;
     }
     for (const m of mounts) {
-      const group = h("section", { class: "mount", testid: `roles:mount-${m.path}` }, h("h3", { class: "mono", text: `${m.path}/` }));
+      const heading = h("h3", { class: "mono", text: `${m.path}/` });
+      if (m.type === "kubernetes") heading.append(h("span", { class: "engine", text: "Kubernetes" }));
+      const group = h("section", { class: "mount", testid: `roles:mount-${m.path}` }, heading);
       rolesBox.append(group);
       try {
         const roles = await api.roles(m.path);
         if (roles.length === 0) group.append(h("p", { class: "empty", text: "No roles." }));
-        for (const role of roles) group.append(roleRow(m.path, role));
+        for (const role of roles) group.append(roleRow(m, role));
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) return void endSession("Your session has ended. Sign in again.");
         if (e instanceof ApiError && e.status === 403) {
           group.append(
             h("p", { class: "empty", testid: "roles:denied", text: "Your account cannot list the roles here. Type the role you were given." }),
-            manualForm(m.path),
+            manualForm(m.path, m.type),
           );
         } else {
           group.append(h("p", { class: "form-error", testid: `roles:error-${m.path}`, text: "Could not load roles." }));
@@ -247,14 +270,30 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
     }
   };
 
-  const roleRow = (mount: string, role: string): HTMLElement => {
+  const namespaceInput = (testid: string): HTMLInputElement =>
+    h("input", {
+      testid,
+      attrs: { name: "namespace", placeholder: "Namespace", "aria-label": "Kubernetes namespace", autocomplete: "off", spellcheck: "false" },
+    });
+
+  const roleRow = (m: Mount, role: string): HTMLElement => {
     const btn = h("button", {
       text: "Get credentials",
-      testid: `roles:get-credentials-${mount}-${role}`,
+      testid: `roles:get-credentials-${m.path}-${role}`,
       attrs: { type: "button" },
     });
-    btn.addEventListener("click", () => void requestCredentials(mount, role, btn));
-    return h("div", { class: "role" }, h("span", { class: "mono", text: role }), btn);
+    if (m.type !== "kubernetes") {
+      btn.addEventListener("click", () => void requestCredentials(m.path, role, btn));
+      return h("div", { class: "role" }, h("span", { class: "mono", text: role }), btn);
+    }
+    // A role may allow several namespaces; an empty field lets Vault use the only one.
+    const namespace = namespaceInput(`roles:namespace-${m.path}-${role}`);
+    btn.addEventListener("click", () => {
+      const ns = namespace.value.trim();
+      if (ns && !NAMESPACE.test(ns)) return say("Namespaces use lower-case letters, digits and - only.");
+      void requestCredentials(m.path, role, btn, { namespace: ns });
+    });
+    return h("div", { class: "role kube" }, h("span", { class: "mono", text: role }), namespace, btn);
   };
 
   // ---- leases ------------------------------------------------------------
@@ -287,7 +326,16 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
       h(
         "div",
         { class: "lease-head" },
-        h("div", {}, h("div", { class: "lease-role", text: lease.role }), h("div", { class: "mono username", testid: "lease:username", text: lease.username })),
+        h(
+          "div",
+          {},
+          h(
+            "div",
+            { class: "lease-role", text: lease.role },
+            lease.namespace ? h("span", { class: "namespace", testid: "lease:namespace", text: ` · ${lease.namespace}` }) : null,
+          ),
+          h("div", { class: "mono username", testid: "lease:username", text: lease.username }),
+        ),
         time,
       ),
       h("div", { class: "bar-track" }, bar),
@@ -343,27 +391,34 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
   };
 
   const targetForm = (lease: Lease): HTMLFormElement => {
-    const start = lease.target ?? rememberedTarget(lease.mount) ?? { engine: "cassandra" as Engine, host: "", port: 9042, tls: false, skip_verify: false };
+    const kube = lease.kind === "kubernetes";
+    const fallback: Target = kube
+      ? { engine: "kubernetes", host: "", port: 6443, tls: true, skip_verify: false }
+      : { engine: "cassandra", host: "", port: 9042, tls: false, skip_verify: false };
+    const remembered = rememberedTarget(lease.mount);
+    const start = lease.target ?? (remembered && fitsKind(remembered.engine, lease.kind) ? remembered : fallback);
+    const usable = clusters.filter((c) => fitsKind(c.engine, lease.kind));
     const cluster = h("select", { testid: "lease:target-cluster", attrs: { name: "cluster", "aria-label": "Cluster" } });
     cluster.append(h("option", { text: "Choose a cluster…", attrs: { value: CHOOSE } }));
-    for (const c of clusters) {
+    for (const c of usable) {
       cluster.append(h("option", { text: `${c.name} · ${c.address}`, attrs: { value: c.name } }));
     }
     cluster.append(h("option", { text: "Other address…", attrs: { value: OTHER } }));
     const savedCluster = rememberedCluster(lease.mount);
     cluster.value =
       lease.target?.cluster ??
-      (lease.target ? OTHER : savedCluster && clusters.some((c) => c.name === savedCluster) ? savedCluster : clusters.length ? CHOOSE : OTHER);
+      (lease.target ? OTHER : savedCluster && usable.some((c) => c.name === savedCluster) ? savedCluster : usable.length ? CHOOSE : OTHER);
     const engine = h("select", { testid: "lease:target-engine", attrs: { name: "engine", "aria-label": "Kind of database" } });
-    for (const e of ENGINES) engine.append(h("option", { text: e.label, attrs: { value: e.id } }));
-    engine.value = start.engine ?? "cassandra";
+    for (const e of ENGINES) if (fitsKind(e.id, lease.kind)) engine.append(h("option", { text: e.label, attrs: { value: e.id } }));
+    engine.value = start.engine ?? fallback.engine;
+    engine.hidden = kube;
     const database = h("input", {
       testid: "lease:target-database",
       attrs: { name: "database", value: start.database ?? "", placeholder: "Database (default postgres)", "aria-label": "Database name", autocomplete: "off", spellcheck: "false" },
     });
     const host = h("input", {
       testid: "lease:target-host",
-      attrs: { name: "host", value: start.host, placeholder: "Host", "aria-label": "Database host", autocomplete: "off", spellcheck: "false" },
+      attrs: { name: "host", value: start.host, placeholder: kube ? "API server host" : "Host", "aria-label": kube ? "API server host" : "Database host", autocomplete: "off", spellcheck: "false" },
     });
     const port = h("input", {
       testid: "lease:target-port",
@@ -371,6 +426,8 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
     });
     const tls = h("input", { testid: "lease:target-tls", attrs: { name: "tls", type: "checkbox", "aria-label": "Use TLS" } });
     tls.checked = start.tls;
+    // The API server always speaks TLS.
+    tls.disabled = kube;
     const skip = h("input", {
       testid: "lease:target-skip-verify",
       attrs: { name: "skip_verify", type: "checkbox", "aria-label": "Skip the certificate check" },
@@ -399,16 +456,17 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
       engine,
       h("div", { class: "target-fields" }, host, port),
       database,
-      h("label", { class: "check" }, tls, h("span", { text: "Use TLS" })),
+      kube ? null : h("label", { class: "check" }, tls, h("span", { text: "Use TLS" })),
       h("label", { class: "check" }, skip, h("span", { text: "Skip the certificate check" })),
       h("p", {
         class: "hint small",
         text: "Use this only when you do not have the CA certificate. The connection stays encrypted, but the server is not verified.",
       }),
     );
-    // Client certificate: for servers that demand mutual TLS.
+    // Client certificate: for servers that demand mutual TLS. A Kubernetes
+    // console signs in with its token instead.
     const clientBox = clientCertFields(tls);
-    typed.append(clientBox.element);
+    if (!kube) typed.append(clientBox.element);
     const upload = clientUploadFields();
     const showTyped = () => {
       typed.hidden = cluster.value !== OTHER;
@@ -420,7 +478,7 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
     cluster.addEventListener("change", showTyped);
     showTyped();
     // With no cluster list the form is just the typed fields.
-    cluster.hidden = clusters.length === 0;
+    cluster.hidden = usable.length === 0;
     return h(
       "form",
       { class: "target-form", attrs: { novalidate: "" } },
@@ -531,16 +589,16 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
     const host = form.querySelector<HTMLInputElement>('[name="host"]')!.value.trim();
     const engineNow = form.querySelector<HTMLSelectElement>('[name="engine"]')!.value as Engine;
     const portText = form.querySelector<HTMLInputElement>('[name="port"]')!.value.trim() || String(ENGINES.find((e) => e.id === engineNow)!.port);
-    const tls = form.querySelector<HTMLInputElement>('[name="tls"]')!.checked;
+    const tls = engineNow === "kubernetes" || form.querySelector<HTMLInputElement>('[name="tls"]')!.checked;
     const skip_verify = tls && form.querySelector<HTMLInputElement>('[name="skip_verify"]')!.checked;
     const engine = form.querySelector<HTMLSelectElement>('[name="engine"]')!.value as Engine;
     const database = form.querySelector<HTMLInputElement>('[name="database"]')!.value.trim();
-    if (!host) return "Enter the database host.";
+    if (!host) return engineNow === "kubernetes" ? "Enter the API server host." : "Enter the database host.";
     if (host.length > 253 || !HOST_NAME.test(host)) return "Enter a host name or IP address.";
     const port = Number(portText);
     if (!/^\d+$/.test(portText) || port < 1 || port > 65535) return "Enter a port between 1 and 65535.";
     if (engine === "postgres" && database && !DATABASE_NAME.test(database)) return "Database names use letters, digits and . _ $ - only.";
-    const client = await readClient(form, false);
+    const client = engineNow === "kubernetes" ? undefined : await readClient(form, false);
     if (typeof client === "string") return client;
     return { engine, host, port, tls, skip_verify, ...(engine === "postgres" && database ? { database } : {}), ...(client ? { client } : {}) };
   };
@@ -556,7 +614,9 @@ export function showApp(root: HTMLElement, username: string, onSignedOut: (notic
     e.engineBadge.textContent = t ? engineLabel(t.engine) : "";
     e.targetText.textContent = t
       ? `${t.cluster ? `${t.cluster} · ` : ""}${t.host}:${t.port}${t.tls ? (t.skip_verify ? " (TLS, certificate not checked)" : " (TLS)") : ""}${t.database ? ` · ${t.database}` : ""}`
-      : "Database address not known";
+      : e.lease.kind === "kubernetes"
+        ? "API server address not known"
+        : "Database address not known";
     e.clientText.textContent = t?.client_source ? `Client certificate: ${clientSourceLabel(t.client_source)}` : "";
     e.clientText.hidden = !t?.client_source;
     const left = e.endsAt - Date.now();

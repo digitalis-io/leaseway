@@ -59,6 +59,7 @@ type Config struct {
 	AllowCertUpload bool
 	CQLAIPath       string
 	PSQLPath        string
+	KubeShell       string
 	MaxConsoles     int // per session
 	ConsoleIdle     time.Duration
 
@@ -164,6 +165,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&c.AllowCertUpload, "allow-cert-upload", envBool("LEASEWAY_ALLOW_CERT_UPLOAD"), "let users supply a client certificate and key in the page (the key passes through the browser)")
 	fs.StringVar(&c.CQLAIPath, "cqlai-path", env("LEASEWAY_CQLAI_PATH", "cqlai"), "cqlai binary")
 	fs.StringVar(&c.PSQLPath, "psql-path", env("LEASEWAY_PSQL_PATH", "psql"), "psql binary, for PostgreSQL consoles")
+	fs.StringVar(&c.KubeShell, "kube-shell", env("LEASEWAY_KUBE_SHELL", "/bin/sh"), "shell for Kubernetes consoles; kubectl and k9s must be on /usr/local/bin, /usr/bin or /bin")
 	fs.IntVar(&c.MaxConsoles, "max-consoles", maxConsoles, "open consoles allowed per session")
 	fs.DurationVar(&c.ConsoleIdle, "console-idle", consoleIdle, "close a console after this long without typing; 0 turns it off")
 	clustersFile := fs.String("clusters-file", env("LEASEWAY_CLUSTERS_FILE", ""), "YAML file naming the clusters a console can connect to")
@@ -242,6 +244,9 @@ func (c Config) validate() error {
 	}
 	if c.CQLAIPath == "" {
 		return errors.New("cqlai-path must not be empty")
+	}
+	if c.KubeShell == "" {
+		return errors.New("kube-shell must not be empty")
 	}
 	if c.ConsoleIdle < 0 {
 		return errors.New("console-idle must not be negative")

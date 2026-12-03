@@ -6,7 +6,7 @@ Design for connecting a console to more than one database, of more than one kind
 
 | Term | Meaning |
 |------|---------|
-| Engine | A kind of database and the client program for it: `cassandra` (cqlai), `postgres` (psql). More later (MySQL, MongoDB, Redis). |
+| Engine | A kind of database or cluster and the client program for it: `cassandra` (cqlai), `postgres` (psql), `kubernetes` (a shell with kubectl and k9s). More later (MySQL, MongoDB, Redis). |
 | Cluster | A named place a console can connect: an engine, one or more addresses, and TLS settings. Defined by an administrator. |
 | Certificate source | Where the CA, client certificate and client key come from for a cluster. |
 
@@ -46,6 +46,19 @@ clusters:
         path: secret/data/postgres/client   # fields: certificate, private_key, ca
 ```
 
+A `kubernetes` cluster is an API server. TLS is always on, so `tls.enabled` may be left out; `tls.verify` and `tls.ca_file` work as for a database. It matches on `match.mount` only, and takes no `database`, `match.connection` or `tls.client`: the console signs in with the service account token.
+
+```yaml
+  - name: prod-k8s
+    engine: kubernetes
+    address: api.k8s.example.com        # port 6443 unless given
+    match: {mount: kubernetes}
+    tls:
+      ca_file: /etc/leaseway/k8s-ca.pem
+```
+
+A Kubernetes credential only uses `kubernetes` clusters, and a database credential never does. Without a matching cluster, the API server comes from the mount's `kubernetes_host` and `kubernetes_ca_cert` in `<mount>/config`, when the user may read it, else the page asks.
+
 ## Choosing the cluster for a credential
 
 In order, first hit wins:
@@ -70,6 +83,8 @@ Each engine is one small implementation of the same interface: how to build the 
 | CA | `ssl.caPath` | `PGSSLROOTCERT` |
 | Client certificate and key | `ssl.certPath`, `ssl.keyPath` (to be verified) | `PGSSLCERT`, `PGSSLKEY` (key must be mode 0600) |
 | Address from Vault | `connection_details.hosts` and `port` | host and port parsed from `connection_url` |
+
+The `kubernetes` engine runs `-kube-shell` (default `/bin/sh`) with `KUBECONFIG` pointing at a 0600 file in the console's directory. The file holds the API server, the CA (from the cluster's `ca_file`, or Vault's `kubernetes_ca_cert` written beside it), the token and the namespace as the default. `HOME` is the same directory, so kubectl's cache and k9s's settings go there and are removed with the console.
 
 Credentials, as now, travel only in the environment, never on the command line.
 

@@ -137,6 +137,7 @@ Every value is described in [values.yaml](values.yaml).
 
 ## Notes
 
+- Kubernetes consoles keep kubectl's discovery cache and k9s's settings under `/tmp`, a few MB each. Raise `tmp.sizeLimit` if many run at once.
 - Sessions, leases and consoles live in memory, so the chart runs exactly one replica and replaces it with the `Recreate` strategy. An upgrade or restart signs everyone out and closes open consoles.
 - Without `tls.existingSecret` the pod serves plain HTTP and relies on the ingress for TLS. Set `config.publicUrl` to an `https://` address so the session cookie is marked Secure.
 - Consoles use WebSockets. The default ingress annotations raise the ingress-nginx timeouts to an hour; other controllers need the equivalent.

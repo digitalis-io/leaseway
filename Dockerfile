@@ -33,10 +33,33 @@ RUN apk add --no-cache curl && \
     echo "${sum}  /tmp/cqlai.tgz" | sha256sum -c - && \
     tar -xzf /tmp/cqlai.tgz -C /usr/local/bin cqlai
 
+# kubectl and k9s for Kubernetes consoles, checked against pinned hashes.
+FROM alpine:3.22 AS kube
+ARG TARGETARCH
+ARG KUBECTL_VERSION=1.37.3
+ARG KUBECTL_SHA256_AMD64=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+ARG KUBECTL_SHA256_ARM64=da160b41491cc5c5e575d78bb665810fb900f70fad666d834094b24ec56d304f
+ARG K9S_VERSION=0.51.0
+ARG K9S_SHA256_AMD64=c3752ad51a5a4015a113819c4eeb6e55a4d0e4b8e652494797532f6fc8161dd7
+ARG K9S_SHA256_ARM64=3ee05c82e5f9198928a4e86133608ba6a2c10a2244d6a7789e820f78319d640c
+RUN apk add --no-cache curl && \
+    case "$TARGETARCH" in \
+      amd64) kubectl_sum="$KUBECTL_SHA256_AMD64"; k9s_sum="$K9S_SHA256_AMD64" ;; \
+      arm64) kubectl_sum="$KUBECTL_SHA256_ARM64"; k9s_sum="$K9S_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" && \
+    echo "${kubectl_sum}  /usr/local/bin/kubectl" | sha256sum -c - && \
+    chmod 0755 /usr/local/bin/kubectl && \
+    curl -fsSL -o /tmp/k9s.tgz "https://github.com/derailed/k9s/releases/download/v${K9S_VERSION}/k9s_Linux_${TARGETARCH}.tar.gz" && \
+    echo "${k9s_sum}  /tmp/k9s.tgz" | sha256sum -c - && \
+    tar -xzf /tmp/k9s.tgz -C /usr/local/bin k9s
+
 FROM alpine:3
 RUN apk add --no-cache ca-certificates postgresql17-client && \
     addgroup -S leaseway && adduser -S -G leaseway -H -h /nonexistent leaseway
 COPY --from=cqlai /usr/local/bin/cqlai /usr/local/bin/cqlai
+COPY --from=kube /usr/local/bin/kubectl /usr/local/bin/k9s /usr/local/bin/
 COPY --from=build /out/leaseway /usr/local/bin/leaseway
 USER leaseway
 EXPOSE 8080

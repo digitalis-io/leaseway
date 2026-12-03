@@ -43,7 +43,7 @@ Feature: Mount and role discovery
     And the Vault does not allow my token to list mounts
     When I list the mounts
     Then Leaseway answers with status 403
-    And the error says "Your account is not allowed to list database mounts." for the listing
+    And the error says "Your account is not allowed to list secrets mounts." for the listing
 
   Scenario: Refused role listing is reported so the page can ask for typing
     Given I am signed in as "alice"

@@ -277,8 +277,20 @@ func (c *Client) OIDCCallback(ctx context.Context, mount, state, code, clientNon
 	return t, nil
 }
 
-// DatabaseMounts lists the database secrets mounts the token can see.
-func (c *Client) DatabaseMounts(ctx context.Context, token logging.Secret) ([]string, error) {
+// Secret engine types Leaseway can issue credentials from.
+const (
+	MountDatabase   = "database"
+	MountKubernetes = "kubernetes"
+)
+
+// Mount is a secrets mount Leaseway can issue credentials from.
+type Mount struct {
+	Path string
+	Type string // MountDatabase or MountKubernetes
+}
+
+// SecretMounts lists the database and Kubernetes secrets mounts the token can see.
+func (c *Client) SecretMounts(ctx context.Context, token logging.Secret) ([]Mount, error) {
 	res, data, err := c.do(ctx, http.MethodGet, "sys/internal/ui/mounts", nil, token, nil)
 	if err != nil {
 		return nil, fmt.Errorf("vault mounts: %w", err)
@@ -300,10 +312,10 @@ func (c *Client) DatabaseMounts(ctx context.Context, token logging.Secret) ([]st
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, errors.New("vault mounts: unreadable response")
 	}
-	var mounts []string
+	var mounts []Mount
 	for path, m := range out.Data.Secret {
-		if p := strings.Trim(path, "/"); m.Type == "database" && ValidMountPath(p) {
-			mounts = append(mounts, p)
+		if p := strings.Trim(path, "/"); (m.Type == MountDatabase || m.Type == MountKubernetes) && ValidMountPath(p) {
+			mounts = append(mounts, Mount{Path: p, Type: m.Type})
 		}
 	}
 	return mounts, nil
@@ -623,6 +635,114 @@ func (c *Client) ReadCreds(ctx context.Context, token logging.Secret, mount, rol
 		TTL:       time.Duration(out.LeaseDuration) * time.Second,
 		Renewable: out.Renewable,
 	}, nil
+}
+
+var namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// ValidNamespace reports whether n is a Kubernetes namespace name.
+func ValidNamespace(n string) bool { return namespaceName.MatchString(n) }
+
+// KubeCreds is a service account token from the Kubernetes secrets engine.
+type KubeCreds struct {
+	ServiceAccount string
+	Namespace      string
+	Token          logging.Secret
+	LeaseID        string
+	TTL            time.Duration
+	Renewable      bool
+}
+
+// KubernetesCreds asks a Kubernetes secrets mount for a service account token.
+// An empty namespace lets Vault use the role's only allowed namespace.
+func (c *Client) KubernetesCreds(ctx context.Context, token logging.Secret, mount, role, namespace string) (KubeCreds, error) {
+	if !ValidMountPath(mount) || !ValidRoleName(role) || (namespace != "" && !ValidNamespace(namespace)) {
+		return KubeCreds{}, errors.New("invalid mount, role or namespace")
+	}
+	body := map[string]string{}
+	if namespace != "" {
+		body["kubernetes_namespace"] = namespace
+	}
+	res, data, err := c.do(ctx, http.MethodPost, mount+"/creds/"+role, nil, token, body)
+	if err != nil {
+		return KubeCreds{}, fmt.Errorf("vault kubernetes creds: %w", err)
+	}
+	switch res.StatusCode {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		return KubeCreds{}, ErrForbidden
+	case http.StatusNotFound:
+		return KubeCreds{}, ErrNotFound
+	default:
+		msg := firstError(data)
+		if res.StatusCode == http.StatusBadRequest && (strings.Contains(msg, "not found") || strings.Contains(msg, "does not exist")) {
+			return KubeCreds{}, ErrNotFound
+		}
+		return KubeCreds{}, &APIError{Status: res.StatusCode, Message: msg}
+	}
+	var out struct {
+		LeaseID       string `json:"lease_id"`
+		LeaseDuration int64  `json:"lease_duration"`
+		Renewable     bool   `json:"renewable"`
+		Data          struct {
+			Name      string `json:"service_account_name"`
+			Namespace string `json:"service_account_namespace"`
+			Token     string `json:"service_account_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil || out.Data.Token == "" || out.Data.Namespace == "" || out.LeaseID == "" {
+		return KubeCreds{}, errors.New("vault kubernetes creds: response lacks a token, namespace or lease")
+	}
+	return KubeCreds{
+		ServiceAccount: out.Data.Name,
+		Namespace:      out.Data.Namespace,
+		Token:          logging.Secret(out.Data.Token),
+		LeaseID:        out.LeaseID,
+		TTL:            time.Duration(out.LeaseDuration) * time.Second,
+		Renewable:      out.Renewable,
+	}, nil
+}
+
+// KubeTarget is the API server a Kubernetes mount issues tokens for.
+type KubeTarget struct {
+	Host string
+	Port int
+	CA   string // PEM; empty means the system roots
+}
+
+// KubernetesTarget reads the API server address from a mount's config, which
+// ordinary users often may not read.
+func (c *Client) KubernetesTarget(ctx context.Context, token logging.Secret, mount string) (KubeTarget, error) {
+	if !ValidMountPath(mount) {
+		return KubeTarget{}, errors.New("invalid mount")
+	}
+	data, err := c.readJSON(ctx, token, mount+"/config")
+	if err != nil {
+		return KubeTarget{}, err
+	}
+	var cfg struct {
+		Data struct {
+			Host string `json:"kubernetes_host"`
+			CA   string `json:"kubernetes_ca_cert"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return KubeTarget{}, errors.New("vault kubernetes config: unreadable response")
+	}
+	// An empty host means Vault uses the cluster it runs in, which is no use
+	// to a console running elsewhere.
+	u, err := url.Parse(cfg.Data.Host)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || (u.Path != "" && u.Path != "/") {
+		return KubeTarget{}, errors.New("vault kubernetes config: kubernetes_host is not an https address")
+	}
+	port := 443
+	if ps := u.Port(); ps != "" {
+		n, err := strconv.Atoi(ps)
+		if err != nil || n < 1 || n > 65535 {
+			return KubeTarget{}, errors.New("vault kubernetes config: bad port in kubernetes_host")
+		}
+		port = n
+	}
+	return KubeTarget{Host: u.Hostname(), Port: port, CA: cfg.Data.CA}, nil
 }
 
 // APIError is an error Vault answered with: a status and its first message.

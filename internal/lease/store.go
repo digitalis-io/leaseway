@@ -1,5 +1,5 @@
-// Package lease keeps the database credentials issued to each session. They
-// live in memory only. The password stays here and is never sent to the browser.
+// Package lease keeps the credentials issued to each session. They live in
+// memory only. The password or token stays here and is never sent to the browser.
 package lease
 
 import (
@@ -19,10 +19,16 @@ import (
 var ErrFull = errors.New("lease: too many credentials for this session")
 
 type Lease struct {
-	ID           string // opaque handle shown to the browser
-	Mount, Role  string
-	Username     string
-	Password     logging.Secret
+	ID          string // opaque handle shown to the browser
+	Mount, Role string
+	// Kind is the type of the secrets mount: "database" or "kubernetes".
+	Kind string
+	// Username is the database user or the Kubernetes service account.
+	Username string
+	// Password is the database password or the service account token.
+	Password logging.Secret
+	// Namespace is the Kubernetes namespace of a service account token.
+	Namespace    string
 	VaultLeaseID string
 	Renewable    bool
 	Target       console.Target // where the console connects; may be unknown

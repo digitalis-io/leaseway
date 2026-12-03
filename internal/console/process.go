@@ -1,4 +1,4 @@
-// Package console runs cqlai in a pseudo-terminal for one set of database
+// Package console runs a client program in a pseudo-terminal for one set of
 // credentials, and keeps track of the consoles that are open.
 package console
 
@@ -15,8 +15,10 @@ import (
 )
 
 type TLS struct {
-	Enabled    bool
-	CAFile     string
+	Enabled bool
+	CAFile  string
+	// CAData is a CA in PEM, for engines that get it from Vault rather than a file.
+	CAData     string
 	SkipVerify bool
 }
 

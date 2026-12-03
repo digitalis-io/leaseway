@@ -17,3 +17,12 @@ clusters:
         source: files        # files | vault_kv | vault_pki | upload
         cert_file: /certs/client.crt
         key_file: /certs/client.key
+
+  # A Kubernetes API server, for credentials from a Kubernetes secrets mount.
+  # TLS is always on; the console signs in with the service account token.
+  - name: my-kubernetes
+    engine: kubernetes
+    address: api.k8s.example.com:6443
+    match: {mount: kubernetes}
+    tls:
+      ca_file: /certs/k8s-ca.crt

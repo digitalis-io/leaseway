@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"encoding/json"
+	"regexp"
 	"errors"
 	"net/http"
 	"strings"
@@ -34,7 +36,9 @@ type leaseView struct {
 	ID         string      `json:"id"`
 	Mount      string      `json:"mount"`
 	Role       string      `json:"role"`
+	Kind       string      `json:"kind"` // "database" or "kubernetes"
 	Username   string      `json:"username"`
+	Namespace  string      `json:"namespace,omitempty"`
 	TTLSeconds int64       `json:"ttl_seconds"`
 	ExpiresAt  string      `json:"expires_at"`
 }
@@ -50,7 +54,7 @@ func view(l lease.Lease) leaseView {
 	}
 	return leaseView{
 		Target: tv,
-		ID:     l.ID, Mount: l.Mount, Role: l.Role, Username: l.Username,
+		ID:     l.ID, Mount: l.Mount, Role: l.Role, Kind: l.Kind, Username: l.Username, Namespace: l.Namespace,
 		TTLSeconds: int64((left + time.Second - 1) / time.Second),
 		ExpiresAt:  l.ExpiresAt.UTC().Format(time.RFC3339),
 	}
@@ -76,9 +80,38 @@ func (s *server) createLease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "That is not a valid role name.")
 		return
 	}
+	// A Kubernetes mount says so in the body, with the namespace to work in.
+	var in struct {
+		Type      string `json:"type"`
+		Namespace string `json:"namespace"`
+	}
+	if r.ContentLength != 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "Send a JSON body with type and namespace, or no body.")
+			return
+		}
+	}
+	switch in.Type {
+	case "", vault.MountDatabase:
+		if in.Namespace != "" {
+			writeError(w, http.StatusBadRequest, "A namespace only applies to Kubernetes credentials.")
+			return
+		}
+		in.Type = vault.MountDatabase
+	case vault.MountKubernetes:
+		in.Namespace = strings.TrimSpace(in.Namespace)
+		if in.Namespace != "" && !vault.ValidNamespace(in.Namespace) {
+			writeError(w, http.StatusBadRequest, "That is not a valid namespace name.")
+			return
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "The type must be database or kubernetes.")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	creds, err := s.Auth.ReadCreds(ctx, sess.Token, mount, role)
+	l, ttl, err := s.issue(ctx, sess.Token, mount, role, in.Type, in.Namespace)
 	switch {
 	case errors.Is(err, vault.ErrForbidden):
 		writeError(w, http.StatusForbidden, "Your policy does not allow reading "+mount+"/creds/"+role+".")
@@ -87,21 +120,31 @@ func (s *server) createLease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "There is no role "+role+" on "+mount+".")
 		return
 	case err != nil:
-		// The message may name the database; it holds no secret.
+		// The message may name the database or namespace; it holds no secret.
 		s.Log.Error("reading credentials failed", "user", sess.Username, "mount", mount, "role", role, "err", err)
+		var api *vault.APIError
+		if in.Type == vault.MountKubernetes && errors.As(err, &api) && api.Status == http.StatusBadRequest && api.Message != "" {
+			writeError(w, http.StatusBadRequest, "Vault refused: "+clip(api.Message)+".")
+			return
+		}
+		if in.Type == vault.MountKubernetes {
+			writeError(w, http.StatusBadGateway, "Vault could not create a Kubernetes token. Try again or ask an administrator.")
+			return
+		}
 		writeError(w, http.StatusBadGateway, "The database could not create credentials. Try again or ask an administrator.")
 		return
 	}
 	now := time.Now()
-	l, err := s.Leases.Add(sess.ID, lease.Lease{
-		Target: s.resolveTarget(ctx, sess.Token, sess.Username, mount, role),
-		Mount:  mount, Role: role, Username: creds.Username, Password: creds.Password,
-		VaultLeaseID: creds.LeaseID, Renewable: creds.Renewable,
-		CreatedAt: now, ExpiresAt: now.Add(creds.TTL),
-	})
+	l.CreatedAt, l.ExpiresAt = now, now.Add(ttl)
+	if in.Type == vault.MountKubernetes {
+		l.Target = s.resolveKubeTarget(ctx, sess.Token, sess.Username, mount)
+	} else {
+		l.Target = s.resolveTarget(ctx, sess.Token, sess.Username, mount, role)
+	}
+	stored, err := s.Leases.Add(sess.ID, l)
 	if err != nil {
 		// Give back what was just issued instead of leaving it to run out.
-		if rerr := s.Auth.RevokeLease(context.WithoutCancel(ctx), sess.Token, creds.LeaseID); rerr != nil {
+		if rerr := s.Auth.RevokeLease(context.WithoutCancel(ctx), sess.Token, l.VaultLeaseID); rerr != nil {
 			s.Log.Warn("revoke after refusal failed", "err", rerr)
 		}
 		if errors.Is(err, lease.ErrFull) {
@@ -112,8 +155,33 @@ func (s *server) createLease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Could not store the credentials.")
 		return
 	}
-	s.Log.Info("credentials issued", "user", sess.Username, "mount", mount, "role", role, "db_user", creds.Username)
-	writeJSON(w, http.StatusCreated, view(l))
+	if in.Type == vault.MountKubernetes {
+		s.Log.Info("credentials issued", "user", sess.Username, "mount", mount, "role", role, "service_account", l.Username, "namespace", l.Namespace)
+	} else {
+		s.Log.Info("credentials issued", "user", sess.Username, "mount", mount, "role", role, "db_user", l.Username)
+	}
+	writeJSON(w, http.StatusCreated, view(stored))
+}
+
+// issue asks Vault for credentials and returns them with their lifetime.
+func (s *server) issue(ctx context.Context, token logging.Secret, mount, role, kind, namespace string) (lease.Lease, time.Duration, error) {
+	l := lease.Lease{Mount: mount, Role: role, Kind: kind}
+	if kind == vault.MountKubernetes {
+		c, err := s.Auth.KubernetesCreds(ctx, token, mount, role, namespace)
+		if err != nil {
+			return lease.Lease{}, 0, err
+		}
+		l.Username, l.Password, l.Namespace = c.ServiceAccount, c.Token, c.Namespace
+		l.VaultLeaseID, l.Renewable = c.LeaseID, c.Renewable
+		return l, c.TTL, nil
+	}
+	c, err := s.Auth.ReadCreds(ctx, token, mount, role)
+	if err != nil {
+		return lease.Lease{}, 0, err
+	}
+	l.Username, l.Password = c.Username, c.Password
+	l.VaultLeaseID, l.Renewable = c.LeaseID, c.Renewable
+	return l, c.TTL, nil
 }
 
 func (s *server) revokeLease(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +238,21 @@ func (s *server) resolveTarget(ctx context.Context, token logging.Secret, user, 
 	return console.Target{Engine: found.Engine, Database: found.Database, Host: found.Host, Port: found.Port, TLS: found.TLS, Source: "vault"}
 }
 
+// resolveKubeTarget decides which API server a Kubernetes console talks to: a
+// cluster the administrator matched to the mount, otherwise the one Vault is
+// configured with, otherwise unknown, in which case the user is asked.
+func (s *server) resolveKubeTarget(ctx context.Context, token logging.Secret, user, mount string) console.Target {
+	if p, ok := cluster.Pick(s.Console.Clusters, mount, "", console.EngineKubernetes); ok {
+		return p.Target()
+	}
+	kt, err := s.Auth.KubernetesTarget(ctx, token, mount)
+	if err != nil {
+		s.Log.Debug("API server address not available from Vault", "user", user, "mount", mount, "err", err)
+		return console.Target{}
+	}
+	return console.Target{Engine: console.EngineKubernetes, Host: kt.Host, Port: kt.Port, TLS: true, CAData: kt.CA, Source: "vault"}
+}
+
 // revokeStatus and revokeMessage tell the user why a revoke failed, so they can
 // act on it, and that the credential still ends by itself.
 func revokeStatus(err error) int {
@@ -186,11 +269,21 @@ func revokeMessage(err error) string {
 	}
 	var api *vault.APIError
 	if errors.As(err, &api) && api.Message != "" {
-		msg := strings.Join(strings.Fields(api.Message), " ")
-		if len(msg) > 240 {
-			msg = msg[:240] + "…"
-		}
-		return "Vault could not revoke it: " + msg + "." + tail
+		return "Vault could not revoke it: " + clip(api.Message) + "." + tail
 	}
 	return "Could not reach OpenBao or Vault to revoke the credentials." + tail
+}
+
+// multiError is the heading Vault puts on a list of errors.
+var multiError = regexp.MustCompile(`^\d+ errors? occurred:\s*`)
+
+// clip makes a Vault message fit for showing to the user.
+func clip(msg string) string {
+	msg = multiError.ReplaceAllString(strings.TrimSpace(msg), "")
+	msg = strings.Join(strings.Fields(strings.ReplaceAll(msg, "\t* ", " ")), " ")
+	msg = strings.TrimPrefix(msg, "* ")
+	if len(msg) > 240 {
+		msg = msg[:240] + "…"
+	}
+	return msg
 }

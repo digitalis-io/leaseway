@@ -10,9 +10,9 @@
 
 # Leaseway
 
-A browser client for OpenBao and Vault. Sign in, get short-lived database credentials, and open a terminal (cqlai for Cassandra, psql for PostgreSQL) that is already logged in. Closing the terminal revokes the credentials.
+A browser client for OpenBao and Vault. Sign in, get short-lived database or Kubernetes credentials, and open a terminal that is already logged in: cqlai for Cassandra, psql for PostgreSQL, or a shell with kubectl and k9s for Kubernetes. Closing the terminal revokes the credentials.
 
-The Vault token and the database password stay on the server. The browser only ever sees a session cookie and the terminal output.
+The Vault token and the database password stay on the server. The browser only ever sees a session cookie and the terminal output. A Kubernetes console is a shell, so its user can read the service account token from the kubeconfig inside it.
 
 <p align="center">
   <img src="docs/img/leaseway-login.png" alt="Leaseway sign-in page with LDAP and single sign-on options" width="360">
@@ -21,14 +21,14 @@ The Vault token and the database password stay on the server. The browser only e
 
 ## Quick start
 
-Needs Docker, Go, Node with pnpm, and `openssl`. This starts OpenBao, Cassandra and PostgreSQL on loopback and runs Leaseway beside them.
+Needs Docker, Go, Node with pnpm, and `openssl`. This starts OpenBao, Cassandra, PostgreSQL and a one-node k3s cluster on loopback and runs Leaseway beside them. k3s runs as a privileged container.
 
 ```sh
 make start-dev       # certificates, containers, and Vault configuration
 make run-image       # build the image and start Leaseway on :8080
 ```
 
-Open <http://localhost:8080> and sign in as `alice` with `alice-dev-password`. Pick a role, choose **Get credentials**, then **Open console**.
+Open <http://localhost:8080> and sign in as `alice` with `alice-dev-password`. Pick a role, choose **Get credentials**, then **Open console**. For Kubernetes, type `dev` or `staging` next to the `viewer` role first.
 
 Rebuild after a code change with `make run-image` again. `make help` lists every target.
 
@@ -76,6 +76,22 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   ghcr.io/digitalis-io/leaseway
 ```
 
+### Open a Kubernetes console
+
+Enable the Kubernetes secrets engine in Vault and give users `update` on `kubernetes/creds/<role>`. Leaseway lists the mount beside the database mounts and asks for a namespace when a role allows more than one. The console finds the API server in the mount's `kubernetes_host` when the user may read `kubernetes/config`; otherwise list it in the clusters file:
+
+```yaml
+clusters:
+  - name: prod-k8s
+    engine: kubernetes
+    address: api.k8s.example.com:6443
+    match: {mount: kubernetes}
+    tls:
+      ca_file: /certs/k8s-ca.crt
+```
+
+The console is `/bin/sh` with `KUBECONFIG` set to a file in the console's private directory, holding the token and namespace. Revoking the lease makes Vault delete the service account and role bindings it created, which ends the token within seconds. A role with a fixed `service_account_name` has nothing to delete, so its token stays valid until its own TTL ends; keep `token_default_ttl` short.
+
 ### Sign in with OIDC
 
 OIDC needs the address the browser uses, and the same callback address allowed in the Vault OIDC role and in the identity provider.
@@ -116,6 +132,7 @@ Every setting is a flag and an environment variable. The flag wins.
 | `LEASEWAY_CLUSTERS_FILE` | file | none | `/etc/leaseway/clusters.yaml` |
 | `LEASEWAY_ALLOW_CERT_UPLOAD` | bool | `false` | `true` |
 | `LEASEWAY_CQLAI_PATH`, `LEASEWAY_PSQL_PATH` | file | `cqlai`, `psql` | `/usr/local/bin/cqlai` |
+| `LEASEWAY_KUBE_SHELL` | file | `/bin/sh` | `/usr/local/bin/zsh` (not in the image) |
 | `LEASEWAY_CQL_HOST` | host | read from Vault, else ask | `10.0.0.10` |
 | `LEASEWAY_CQL_PORT` | int | `9042` | `9142` |
 | `LEASEWAY_CQL_TLS` | bool | `false` | `true` |
@@ -129,10 +146,11 @@ The `LEASEWAY_CQL_*` settings define one cluster called `default`. Use a cluster
 ## How it works
 
 - Sign-in goes to Vault (userpass, LDAP or OIDC). Leaseway keeps the token in memory, keyed by a random session cookie that is HttpOnly and SameSite=Strict.
-- Asking for credentials reads `database/creds/<role>` with the user's own token, so Vault policy decides who gets what.
+- Asking for credentials reads `database/creds/<role>`, or writes `kubernetes/creds/<role>` with a namespace, with the user's own token, so Vault policy decides who gets what.
 - A console is a client program in a pseudo-terminal with the credentials in its environment, reached over a WebSocket with a single-use ticket.
 - A console ends, and its credentials are revoked, when the tab closes, the program exits, the console sits idle, the lease expires, or the user signs out. A background sweep ends expired sessions.
 - Nothing is stored on disk. A restart signs everyone out; Vault revokes the leftover credentials when they expire, so keep role TTLs short.
+- Every console runs as the same Unix user in one container. A user with a shell (a Kubernetes console, or `\!` in psql) can read other consoles' environment and files, which hold their credentials, and anything mounted for the server: its TLS key and any client keys from `files` sources. Where the kernel lets a process trace others of the same user, the shell can also read Leaseway's memory, which holds every signed-in user's Vault token. Run Leaseway for one team that may see each other's credentials, not as a shared service.
 
 More in [docs/](docs): [API](docs/API.md), [clusters](docs/CLUSTERS.md), [decisions](docs/DECISIONS.md), [progress and known limits](docs/PROGRESS.md).
 

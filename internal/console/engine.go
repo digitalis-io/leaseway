@@ -3,6 +3,7 @@ package console
 import (
 	"encoding/json"
 	"github.com/digitalis-io/leaseway/internal/certs"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,17 +14,27 @@ import (
 
 // Names of the databases Leaseway can open a console for.
 const (
-	EngineCassandra = "cassandra"
-	EnginePostgres  = "postgres"
+	EngineCassandra  = "cassandra"
+	EnginePostgres   = "postgres"
+	EngineKubernetes = "kubernetes"
 )
 
 // ValidEngine reports whether name is an engine Leaseway knows.
-func ValidEngine(name string) bool { return name == EngineCassandra || name == EnginePostgres }
+func ValidEngine(name string) bool {
+	return name == EngineCassandra || name == EnginePostgres || name == EngineKubernetes
+}
+
+// IsDatabase reports whether the engine is a database, whose credentials come
+// from a database secrets mount.
+func IsDatabase(engine string) bool { return engine == EngineCassandra || engine == EnginePostgres }
 
 // DefaultPort is the port an engine listens on unless told otherwise.
 func DefaultPort(engine string) int {
-	if engine == EnginePostgres {
+	switch engine {
+	case EnginePostgres:
 		return 5432
+	case EngineKubernetes:
+		return 6443
 	}
 	return 9042
 }
@@ -41,7 +52,9 @@ type Spec struct {
 	Password logging.Secret
 	// Database is the database to open, for engines that need one.
 	Database string
-	TLS      TLS
+	// Namespace is the Kubernetes namespace the token belongs to.
+	Namespace string
+	TLS       TLS
 	// Client is the certificate to present when the server asks for one.
 	Client *certs.Material
 	Cols   uint16
@@ -158,4 +171,50 @@ func (p Postgres) Prepare(spec Spec, _ string) (Command, error) {
 	}
 	// -w: never stop at a password prompt.
 	return Command{Path: p.Binary, Args: []string{"-w"}, Env: env}, nil
+}
+
+// Kubernetes runs a shell with kubectl and k9s pointed at the cluster. Username
+// is the service account and Password its token.
+type Kubernetes struct{ Shell string }
+
+func (k Kubernetes) Prepare(spec Spec, dir string) (Command, error) {
+	cluster := map[string]any{"server": "https://" + net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))}
+	switch {
+	case spec.TLS.SkipVerify:
+		cluster["insecure-skip-tls-verify"] = true
+	case spec.TLS.CAData != "":
+		ca := filepath.Join(dir, "ca.crt")
+		if err := os.WriteFile(ca, []byte(spec.TLS.CAData), 0o600); err != nil {
+			return Command{}, err
+		}
+		cluster["certificate-authority"] = ca
+	case spec.TLS.CAFile != "":
+		cluster["certificate-authority"] = spec.TLS.CAFile
+	}
+	user := spec.Username
+	if user == "" {
+		user = "leaseway"
+	}
+	cfg := map[string]any{
+		"apiVersion":      "v1",
+		"kind":            "Config",
+		"current-context": "leaseway",
+		"clusters":        []any{map[string]any{"name": "leaseway", "cluster": cluster}},
+		"users":           []any{map[string]any{"name": user, "user": map[string]any{"token": spec.Password.Reveal()}}},
+		"contexts": []any{map[string]any{"name": "leaseway", "context": map[string]any{
+			"cluster": "leaseway", "user": user, "namespace": spec.Namespace,
+		}}},
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return Command{}, err
+	}
+	path := filepath.Join(dir, "kubeconfig")
+	if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
+		return Command{}, err
+	}
+	return Command{Path: k.Shell, Env: []string{
+		"KUBECONFIG=" + path,
+		"PS1=" + spec.Namespace + " $ ",
+	}}, nil
 }
