@@ -24,7 +24,7 @@ All paths are under one origin. The session cookie is `HttpOnly; Secure; SameSit
 
 `{mount}` is one URL-encoded path segment.
 
-A lease is `{"id","mount","role","kind","username","namespace","ttl_seconds","expires_at","target"}`. `kind` is `database` or `kubernetes`. For Kubernetes, `username` is the service account and `namespace` the namespace it works in; the token is never sent. `target` is `{"engine","database","host","port","tls","skip_verify","source"}` or `null` when the address is not known; `source` is `server` (the `-cql-host` setting), `vault` (read from the role's connection) or `user`. `ttl_seconds` is what remains now. The SPA counts down from it so clock skew does not matter. The password is never sent to the browser.
+A lease is `{"id","mount","role","kind","username","namespace","ttl_seconds","expires_at","target"}`. `kind` is `database` or `kubernetes`. For Kubernetes, `username` is the service account and `namespace` the namespace it works in (the field is absent for a database lease); the token is never sent. `target` is `{"engine","database","host","port","tls","skip_verify","source"}` or `null` when the address is not known; `source` is `server` (the `-cql-host` setting), `vault` (read from the role's connection) or `user`. `ttl_seconds` is what remains now. The SPA counts down from it so clock skew does not matter. The password is never sent to the browser.
 
 ## Console WebSocket
 

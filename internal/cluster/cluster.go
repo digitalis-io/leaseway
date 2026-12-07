@@ -217,7 +217,7 @@ func Pick(profiles []Profile, mount, connection, engine string) (Profile, bool) 
 	if bestScore > 0 && !tied {
 		return best, true
 	}
-	if bestScore == 0 && len(profiles) == 1 && profiles[0].Match.empty() && (engine == "" && console.IsDatabase(profiles[0].Engine) || profiles[0].Engine == engine) {
+	if bestScore == 0 && len(profiles) == 1 && profiles[0].Match.empty() && ((engine == "" && console.IsDatabase(profiles[0].Engine)) || profiles[0].Engine == engine) {
 		return profiles[0], true
 	}
 	return Profile{}, false

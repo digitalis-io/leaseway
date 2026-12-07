@@ -54,10 +54,11 @@ func TestKubernetesCredsErrors(t *testing.T) {
 		body   string
 		want   error
 	}{
-		"forbidden":    {403, `{"errors":["permission denied"]}`, vault.ErrForbidden},
-		"unknown role": {400, `{"errors":["role 'x' does not exist"]}`, vault.ErrNotFound},
-		"no namespace": {500, `{"errors":["1 error occurred:\n\t* error verifying namespace: 'kubernetes_namespace' is required unless the OpenBao role has a single namespace specified\n\n"]}`, vault.ErrNamespaceRequired},
-		"no token":     {200, `{"lease_id":"l","data":{"service_account_namespace":"dev"}}`, nil},
+		"forbidden":     {403, `{"errors":["permission denied"]}`, vault.ErrForbidden},
+		"unknown role":  {400, `{"errors":["role 'x' does not exist"]}`, vault.ErrNotFound},
+		"no namespace":  {500, `{"errors":["1 error occurred:\n\t* error verifying namespace: 'kubernetes_namespace' is required unless the OpenBao role has a single namespace specified\n\n"]}`, vault.ErrNamespaceRequired},
+		"no token":      {200, `{"lease_id":"l","data":{"service_account_namespace":"dev"}}`, nil},
+		"bad namespace": {200, `{"lease_id":"l","data":{"service_account_name":"sa","service_account_token":"eyJtok","service_account_namespace":"dev $(id)"}}`, nil},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

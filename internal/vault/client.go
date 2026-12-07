@@ -696,8 +696,10 @@ func (c *Client) KubernetesCreds(ctx context.Context, token logging.Secret, moun
 			Token     string `json:"service_account_token"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(data, &out); err != nil || out.Data.Token == "" || out.Data.Namespace == "" || out.LeaseID == "" {
-		return KubeCreds{}, errors.New("vault kubernetes creds: response lacks a token, namespace or lease")
+	if err := json.Unmarshal(data, &out); err != nil || out.Data.Token == "" || !ValidNamespace(out.Data.Namespace) || out.LeaseID == "" {
+		// The namespace goes into the console's prompt and kubeconfig, so it is
+		// held to the same rule as one the user typed.
+		return KubeCreds{}, errors.New("vault kubernetes creds: response lacks a token, a valid namespace or a lease")
 	}
 	return KubeCreds{
 		ServiceAccount: out.Data.Name,

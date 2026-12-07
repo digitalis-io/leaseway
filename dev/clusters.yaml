@@ -43,5 +43,6 @@ clusters:
   - name: dev-k3s
     engine: kubernetes
     address: k3s:6443
+    match: {mount: kubernetes}
     tls:
       ca_file: /certs/k3s-ca.pem
