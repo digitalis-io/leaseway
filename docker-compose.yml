@@ -91,9 +91,15 @@ services:
       cassandra: { condition: service_healthy }
       postgres: { condition: service_healthy }
       k3s: { condition: service_healthy }
+    # Only the files Leaseway reads, not the whole directory: a console can read
+    # what the container can, so the CA and server keys are kept out of it.
+    # client.key stays, because the "files" client certificate source needs it.
     volumes:
       - ./dev/clusters.yaml:/etc/leaseway/clusters.yaml:ro
-      - ./dev/certs:/certs:ro
+      - ./dev/certs/ca.pem:/certs/ca.pem:ro
+      - ./dev/certs/client.pem:/certs/client.pem:ro
+      - ./dev/certs/client.key:/certs/client.key:ro
+      - ./dev/certs/k3s-ca.pem:/certs/k3s-ca.pem:ro
     ports:
       - "127.0.0.1:8080:8080"
     # Each console runs as its own unprivileged user, so one console cannot read

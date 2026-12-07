@@ -31,7 +31,11 @@ issue server cassandra-mtls "subjectAltName=$san
 extendedKeyUsage=serverAuth"
 issue client files-client "extendedKeyUsage=clientAuth"
 
-# Throwaway keys for a local stack only. nginx and the Leaseway container run as
-# other users and read these through read-only mounts, so they must be readable.
-chmod 644 ./*.pem ./*.key
+# Throwaway keys for a local stack only. nginx and the Leaseway container read
+# these through read-only mounts. Leaseway needs client.key, so that one is
+# readable. The CA and server keys are not mounted into Leaseway at all, and on
+# Linux their mode keeps other users out too (Docker on macOS does not enforce
+# the mode of a bind mount).
+chmod 644 ./*.pem client.key
+chmod 600 ca.key server.key
 echo "certificates in dev/certs"

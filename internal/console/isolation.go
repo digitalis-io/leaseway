@@ -77,6 +77,9 @@ func (i *Isolation) Check() error {
 	if os.Geteuid() != 0 {
 		return errors.New("console user isolation needs the server to run as root with the SETUID, SETGID, CHOWN and KILL capabilities")
 	}
+	if err := requireSticky(os.TempDir()); err != nil {
+		return err
+	}
 	uid, err := i.acquire()
 	if err != nil {
 		return err
@@ -113,6 +116,26 @@ func (i *Isolation) Check() error {
 	}
 	_, _ = cmd.Process.Wait()
 	return nil
+}
+
+// requireSticky makes sure the directory consoles are made in has the sticky
+// bit. Without it a console could rename another's directory and put its own
+// kubeconfig in its place, which runs as the other user. A directory the
+// server owns is fixed, anything else is refused.
+func requireSticky(dir string) error {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSticky != 0 {
+		return nil
+	}
+	if err := os.Chmod(dir, fi.Mode()|os.ModeSticky); err == nil {
+		if fi, err = os.Stat(dir); err == nil && fi.Mode()&os.ModeSticky != 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("the temporary directory %s needs the sticky bit, and the server could not set it", dir)
 }
 
 func credential(uid uint32) *syscall.Credential {

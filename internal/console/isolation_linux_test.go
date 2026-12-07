@@ -19,11 +19,12 @@ type shellEngine struct {
 	env    []string
 }
 
-func (e shellEngine) Prepare(_ console.Spec, dir string) (console.Command, error) {
+func (e shellEngine) Prepare(spec console.Spec, dir string) (console.Command, error) {
 	if err := os.WriteFile(dir+"/secret", []byte("token-of-this-console\n"), 0o600); err != nil {
 		return console.Command{}, err
 	}
-	return console.Command{Path: "/bin/sh", Args: []string{"-c", e.script}, Env: e.env}, nil
+	env := append([]string{"CAFILE=" + spec.TLS.CAFile}, e.env...)
+	return console.Command{Path: "/bin/sh", Args: []string{"-c", e.script}, Env: env}, nil
 }
 
 func needRoot(t *testing.T) *console.Isolation {
@@ -43,7 +44,12 @@ func needRoot(t *testing.T) *console.Isolation {
 
 func startAs(t *testing.T, iso *console.Isolation, e shellEngine) (*console.Process, *reader) {
 	t.Helper()
-	p, err := console.StartWith(iso, e, console.Spec{})
+	return startSpec(t, iso, e, console.Spec{})
+}
+
+func startSpec(t *testing.T, iso *console.Isolation, e shellEngine, spec console.Spec) (*console.Process, *reader) {
+	t.Helper()
+	p, err := console.StartWith(iso, e, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,5 +179,58 @@ func TestCheckFailsWithoutRoot(t *testing.T) {
 	iso, _ := console.NewIsolation(30000, 2)
 	if err := iso.Check(); err == nil {
 		t.Error("Check passed for a server that is not root")
+	}
+}
+
+func TestOneConsoleCannotMoveAnothersDirectoryEvenInATempDirWithoutTheStickyBit(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("console user isolation is tested as root, in a container")
+	}
+	tmp, err := os.MkdirTemp("", "leaseway-tmp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	if err := os.Chmod(tmp, 0o777); err != nil { // as a mounted volume often is
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	iso := needRoot(t) // Check sets the sticky bit
+	if fi, err := os.Stat(tmp); err != nil || fi.Mode()&os.ModeSticky == 0 {
+		t.Fatalf("the temporary directory is not sticky after the check: %v %v", fi, err)
+	}
+	victim, _ := startAs(t, iso, shellEngine{script: `sleep 60`})
+	dir := victim.Dir()
+	script := fmt.Sprintf(`mv %[1]q %[1]q.moved 2>/dev/null && echo MOVED || echo MOVE-DENIED
+	rm -rf %[1]q 2>/dev/null; [ -d %[1]q ] && echo STILL-THERE || echo REMOVED
+	echo END`, dir)
+	_, out := startAs(t, iso, shellEngine{script: script})
+	s := out.waitFor(t, "END")
+	if !strings.Contains(s, "MOVE-DENIED") || !strings.Contains(s, "STILL-THERE") || strings.Contains(s, "MOVED\r") {
+		t.Errorf("a console could move or remove another's directory:\n%s", s)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("the victim's directory is gone: %v", err)
+	}
+}
+
+func TestTheCAFileIsCopiedIntoTheConsoleSoNoMountHasToBeReadable(t *testing.T) {
+	iso := needRoot(t)
+	// Root-only, as a mounted secret is: a console cannot read it by path.
+	ca := t.TempDir() + "/ca.crt"
+	if err := os.WriteFile(ca, []byte("-----BEGIN CERTIFICATE-----\nTHE-CA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, out := startSpec(t, iso, shellEngine{script: `echo "CAPATH=$CAFILE"; cat "$CAFILE" 2>&1; cat ` + ca + ` >/dev/null 2>&1 && echo ORIGINAL-READABLE || echo ORIGINAL-DENIED; echo END`},
+		console.Spec{TLS: console.TLS{Enabled: true, CAFile: ca}})
+	s := out.waitFor(t, "END")
+	if !strings.Contains(s, "THE-CA") {
+		t.Errorf("the console could not read the CA it was given:\n%s", s)
+	}
+	if !strings.Contains(s, "CAPATH="+p.Dir()+"/") || strings.Contains(s, "CAPATH="+ca) {
+		t.Errorf("the CA path was not moved into the console's directory:\n%s", s)
+	}
+	if !strings.Contains(s, "ORIGINAL-DENIED") {
+		t.Errorf("the console could read the original file:\n%s", s)
 	}
 }

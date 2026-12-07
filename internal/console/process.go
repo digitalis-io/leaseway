@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -70,6 +71,18 @@ func StartWith(iso *Isolation, eng Engine, spec Spec) (*Process, error) {
 			_ = os.RemoveAll(dir)
 		}
 		return nil, err
+	}
+	if iso != nil && spec.TLS.CAFile != "" {
+		// The console reads the CA from its own directory, so nothing it needs
+		// has to be readable by every user in a mounted volume.
+		ca, err := os.ReadFile(spec.TLS.CAFile)
+		if err != nil {
+			return fail(fmt.Errorf("read the CA file: %w", err))
+		}
+		spec.TLS.CAFile = filepath.Join(dir, "server-ca.pem")
+		if err := os.WriteFile(spec.TLS.CAFile, ca, 0o600); err != nil {
+			return fail(err)
+		}
 	}
 	c, err := eng.Prepare(spec, dir)
 	if err != nil {
