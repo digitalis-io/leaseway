@@ -142,7 +142,16 @@ func (p *Process) Dir() string { return p.dir }
 // directory. It is safe to call more than once.
 func (p *Process) Close() {
 	p.once.Do(func() {
-		if pid := p.cmd.Process.Pid; pid > 0 {
+		exited := false
+		select {
+		case <-p.done:
+			exited = true
+		default:
+		}
+		// Once the process has exited its pid may be reused, and a server that
+		// can signal any process must not reach another group. finish kills
+		// what is left of the console's user instead.
+		if pid := p.cmd.Process.Pid; pid > 0 && (!exited || p.iso == nil) {
 			// The process leads its own session, so a negative pid reaches its children too.
 			_ = syscall.Kill(-pid, syscall.SIGHUP)
 			select {

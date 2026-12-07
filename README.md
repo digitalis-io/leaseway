@@ -12,7 +12,7 @@
 
 A browser client for OpenBao and Vault. Sign in, get short-lived database or Kubernetes credentials, and open a terminal that is already logged in: cqlai for Cassandra, psql for PostgreSQL, or a shell with kubectl and k9s for Kubernetes. Closing the terminal revokes the credentials.
 
-The Vault token and the database password stay on the server. The browser only ever sees a session cookie and the terminal output. A Kubernetes console is a shell, so its user can read the service account token from the kubeconfig inside it. Each console runs as its own unprivileged user, so it cannot read another console's token or the server's memory; Kubernetes consoles stay off until that is set up.
+The Vault token and the database password stay on the server. The browser only ever sees a session cookie and the terminal output. A Kubernetes console is a shell, so its user can read the service account token from the kubeconfig inside it. With console isolation on (`LEASEWAY_CONSOLE_UID_BASE`, or `consoleIsolation.enabled` in the chart), each console runs as its own unprivileged user, so it cannot read another console's token or the server's memory. It is off by default, when all consoles share the server's user, and Kubernetes consoles stay off until it is on.
 
 <p align="center">
   <img src="docs/img/leaseway-login.png" alt="Leaseway sign-in page with LDAP and single sign-on options" width="360">
@@ -28,7 +28,7 @@ make start-dev       # certificates, containers, and Vault configuration
 make run-image       # build the image and start Leaseway on :8080
 ```
 
-Open <http://localhost:8080> and sign in as `alice` with `alice-dev-password`. Pick a role, choose **Get credentials**, then **Open console**. For Kubernetes, type `dev` or `staging` next to the `viewer` role first (read-only), or use `dev-admin` for full access to `dev`. The dev stack runs Leaseway as root with only the `SETUID`, `SETGID`, `CHOWN` and `KILL` capabilities, which is what keeps each console apart.
+Open <http://localhost:8080> and sign in as `alice` with `alice-dev-password`. Pick a role, choose **Get credentials**, then **Open console**. For Kubernetes, type `dev` or `staging` next to the `viewer` role first (read-only), or use `dev-admin` for admin rights in `dev`. The dev stack runs Leaseway as root with only the `SETUID`, `SETGID`, `CHOWN` and `KILL` capabilities, which is what keeps each console apart.
 
 Rebuild after a code change with `make run-image` again. `make help` lists every target.
 
@@ -90,7 +90,7 @@ clusters:
       ca_file: /certs/k8s-ca.crt
 ```
 
-The console is `/bin/sh` with `KUBECONFIG` set to a file in the console's private directory, holding the token and namespace. A shell is more than a database client, so Kubernetes consoles are refused unless each console runs as its own user. Set `LEASEWAY_CONSOLE_UID_BASE` to the first of a range of unused user ids, and run the server as root with only the `SETUID`, `SETGID`, `CHOWN` and `KILL` capabilities:
+The console is `/bin/sh` with `KUBECONFIG` set to a file in the console's private directory, holding the token and namespace. A shell is more than a database client, so Kubernetes consoles are refused unless each console runs as its own user (or the unsafe, development-only `LEASEWAY_KUBE_ALLOW_SHARED_UID` is set). Set `LEASEWAY_CONSOLE_UID_BASE` to the first of a range of unused user ids, and run the server as root with only the `SETUID`, `SETGID`, `CHOWN` and `KILL` capabilities:
 
 ```sh
 docker run --rm -p 127.0.0.1:8080:8080 \
@@ -102,7 +102,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   ghcr.io/digitalis-io/leaseway
 ```
 
-With the Helm chart set `consoleIsolation.enabled=true`; the namespace must allow the baseline Pod Security level. Leaseway checks at start-up that it can do this and refuses to run if it cannot. Every console, database or Kubernetes, then runs as a user from that range with no capabilities. When it closes, its directory and any files it left directly in `/tmp` are removed. The server copies the CA file a cluster names into the console's own directory, so key and certificate files you mount can stay readable by root only (the chart mounts its Secrets with mode `0440`, owned by root). A key that other users can read, such as a world-readable bind mount, can be read from a console, and Docker on macOS does not enforce the mode of a bind mount at all. A server without `DAC_OVERRIDE` cannot read a `0600` file owned by another user either, so a bind-mounted key must be readable by root. In the dev stack the client key (`dev/certs/client.key`) is mounted and can be read from a console; the CA and server keys are not mounted. The consoles still share the container's network, so they can reach Vault, though they hold no token for it. When the API server is not known to Vault or the clusters file the user types it, so set `LEASEWAY_CQL_ALLOWED_HOSTS` (despite the name it limits every typed address) to stop a service account token going to an address of their choosing. Revoking the lease makes Vault delete the service account and role bindings it created, which ends the token within seconds. A role with a fixed `service_account_name` has nothing to delete, so its token stays valid until its own TTL ends; keep `token_default_ttl` short.
+With the Helm chart set `consoleIsolation.enabled=true`; the namespace must allow the baseline Pod Security level. Leaseway checks at start-up that it can do this and refuses to run if it cannot. Every console, database or Kubernetes, then runs as a user from that range with no capabilities. When it closes, its directory and any files it left directly in `/tmp` are removed. The server copies the CA file a cluster names into the console's own directory, so key and certificate files you mount can stay readable by root only (the chart mounts its Secrets with mode `0440`, owned by root with the pod's `fsGroup` as group). A key that other users can read, such as a world-readable bind mount, can be read from a console, and Docker on macOS does not enforce the mode of a bind mount at all. A server without `DAC_OVERRIDE` cannot read a `0600` file owned by another user either, so a bind-mounted key must be readable by root. In the dev stack the client key (`dev/certs/client.key`) is mounted and can be read from a console; the CA and server keys are not mounted. The consoles still share the container's network, so they can reach Vault, though they hold no token for it. If Vault and the clusters file do not give the API server, the user types it. Set `LEASEWAY_CQL_ALLOWED_HOSTS` to limit typed addresses, so a service account token cannot go to an address the user chooses; despite the name, it limits every typed address. Revoking the lease makes Vault delete the service account and role bindings it created, which ends the token. A role with a fixed `service_account_name` has nothing to delete, so its token stays valid until its own TTL ends; keep `token_default_ttl` short.
 
 ### Sign in with OIDC
 
@@ -144,7 +144,7 @@ Every setting is a flag and an environment variable. The flag wins.
 | `LEASEWAY_CLUSTERS_FILE` | file | none | `/etc/leaseway/clusters.yaml` |
 | `LEASEWAY_ALLOW_CERT_UPLOAD` | bool | `false` | `true` |
 | `LEASEWAY_CQLAI_PATH`, `LEASEWAY_PSQL_PATH` | file | `cqlai`, `psql` | `/usr/local/bin/cqlai` |
-| `LEASEWAY_CONSOLE_UID_BASE` | int | `0` (off) | `20000` |
+| `LEASEWAY_CONSOLE_UID_BASE` | int | `0` (off); at least `1000` when set | `20000` |
 | `LEASEWAY_CONSOLE_UID_COUNT` | int | `1000` | `200` (also the most consoles open at once) |
 | `LEASEWAY_KUBE_ALLOW_SHARED_UID` | bool | `false` | `true` (unsafe; development only) |
 | `LEASEWAY_KUBE_SHELL` | file | `/bin/sh` | `/usr/bin/bash` (needs a derived image) |
@@ -177,7 +177,8 @@ More in [docs/](docs): [API](docs/API.md), [clusters](docs/CLUSTERS.md), [decisi
 | `make build` | Build `bin/leaseway` with the web app embedded |
 | `make start-dev`, `make stop-dev` | Start and stop the dev stack |
 | `make web-dev`, `make web-mock` | Web app on :5173, against a running Leaseway or a mock |
-| `make check` | Vet, unit tests, BDD scenarios, type check and browser tests |
+| `make check` | Vet, unit tests, BDD scenarios, isolation tests, type check and browser tests |
+| `make isolation` | Console isolation tests as root in a container with the server's four capabilities (needs Docker) |
 
 ## Contact and licence
 

@@ -77,6 +77,11 @@ func (i *Isolation) Check() error {
 	if os.Geteuid() != 0 {
 		return errors.New("console user isolation needs the server to run as root with the SETUID, SETGID, CHOWN and KILL capabilities")
 	}
+	// Without no_new_privs a console could run a setuid program and become
+	// root, with the server's capabilities.
+	if b, err := os.ReadFile("/proc/self/status"); err != nil || !strings.Contains(string(b), "NoNewPrivs:\t1") {
+		return errors.New("console user isolation needs no_new_privs: run with --security-opt no-new-privileges, or allowPrivilegeEscalation: false")
+	}
 	if err := requireSticky(os.TempDir()); err != nil {
 		return err
 	}
@@ -106,7 +111,7 @@ func (i *Isolation) Check() error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting a process as another user (SETUID, SETGID): %w", err)
 	}
-	if !contains(pidsOf(uid), cmd.Process.Pid) {
+	if pids, _ := pidsOf(uid); !contains(pids, cmd.Process.Pid) {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 		return errors.New("a console process did not run as its own user")
@@ -145,13 +150,17 @@ func credential(uid uint32) *syscall.Credential {
 
 // finish ends everything the user ran, removes what it left behind and, only
 // when nothing is left, makes the user available again. A user whose
-// processes will not die stays taken rather than be handed to someone else.
+// processes will not die, or whose directory could not be removed, stays
+// taken rather than be handed to someone else with what the last one left.
 func (i *Isolation) finish(uid uint32, dir string) {
 	if !killUID(uid, 5*time.Second) {
 		return
 	}
 	_ = reclaim(dir, uid)
 	_ = os.RemoveAll(dir)
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		return
+	}
 	sweepTemp(uid)
 	i.release(uid)
 }
@@ -237,7 +246,10 @@ func sweepTemp(uid uint32) {
 func killUID(uid uint32, wait time.Duration) bool {
 	deadline := time.Now().Add(wait)
 	for {
-		pids := pidsOf(uid)
+		pids, err := pidsOf(uid)
+		if err != nil {
+			return false // cannot tell, so not clean
+		}
 		if len(pids) == 0 {
 			return true
 		}
@@ -251,13 +263,13 @@ func killUID(uid uint32, wait time.Duration) bool {
 	}
 }
 
-// pidsOf lists the live processes with the user as any of their user ids.
-// Zombies hold nothing and are left out. A system without /proc has none to
-// list, which Check refuses.
-func pidsOf(uid uint32) []int {
+// pidsOf lists the live processes with the user as any of their user ids. A
+// zombie with one thread holds nothing and is left out; one whose main thread
+// has exited while others run still counts.
+func pidsOf(uid uint32) ([]int, error) {
 	ents, err := os.ReadDir("/proc")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	want := strconv.FormatUint(uint64(uid), 10)
 	var out []int
@@ -270,24 +282,32 @@ func pidsOf(uid uint32) []int {
 		if err != nil {
 			continue
 		}
-		zombie, match := false, false
-		for _, line := range strings.Split(string(b), "\n") {
-			switch {
-			case strings.HasPrefix(line, "State:"):
-				zombie = strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(line, "State:")), "Z")
-			case strings.HasPrefix(line, "Uid:"):
-				for _, f := range strings.Fields(strings.TrimPrefix(line, "Uid:")) {
-					if f == want {
-						match = true
-					}
-				}
-			}
-		}
-		if match && !zombie {
+		if livesAs(string(b), want) {
 			out = append(out, pid)
 		}
 	}
-	return out
+	return out, nil
+}
+
+// livesAs reports whether a /proc status belongs to a process that still runs
+// with uid as any of its user ids.
+func livesAs(status, uid string) bool {
+	zombie, match, threads := false, false, 1
+	for _, line := range strings.Split(status, "\n") {
+		switch {
+		case strings.HasPrefix(line, "State:"):
+			zombie = strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(line, "State:")), "Z")
+		case strings.HasPrefix(line, "Threads:"):
+			threads, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Threads:")))
+		case strings.HasPrefix(line, "Uid:"):
+			for _, f := range strings.Fields(strings.TrimPrefix(line, "Uid:")) {
+				if f == uid {
+					match = true
+				}
+			}
+		}
+	}
+	return match && (!zombie || threads > 1)
 }
 
 func contains(s []int, v int) bool {

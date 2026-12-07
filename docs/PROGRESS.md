@@ -72,7 +72,7 @@ Leaseway signs a user in to OpenBao or Vault, issues dynamic database credential
 ## Known limits
 
 - `cqlai` 0.4.4 checks the server certificate against the IP it connects to, never the host name, and ignores `hostVerification`. Verified TLS needs an IP SAN; otherwise use `verify: false`. The cluster at `10.0.0.10` has no SANs, so it is set to `verify: false`.
-- Without `console-uid-base`, every console runs as the server's own unix user, so one user's process can read another's environment, and Kubernetes consoles are off. A shell (as is `\!` in psql) makes this easy to do. With it, a console is a user of its own and cannot read other consoles or the server.
+- Without `console-uid-base`, every console runs as the server's own unix user, so one user's process can read another's environment, and Kubernetes consoles are off unless `kube-allow-shared-uid` is set, which is for development only. A shell (as is `\!` in psql) makes this easy to do. With it, a console is a user of its own and cannot read other consoles or the server.
 - Console users share the container's network, so a console can reach Vault and anything else the pod can. It holds no Vault token, but a network policy is the only thing that stops it reaching the API server or other services. Files the server mounts that are readable by all users, such as CA files, can be read by a console.
 - A console can fill `/tmp` or start many processes; only the container's own limits stop that. The number of users in the pool also limits how many consoles are open at once.
 - Revoking a Kubernetes lease deletes what Vault created. A role with a fixed `service_account_name` creates only a token, which stays valid until its own TTL.

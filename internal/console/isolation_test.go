@@ -2,6 +2,7 @@ package console_test
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/digitalis-io/leaseway/internal/console"
@@ -58,5 +59,28 @@ func TestIsolationDoesNotReuseAUserAtOnce(t *testing.T) {
 	second, _ := console.Acquire(iso)
 	if first == second {
 		t.Errorf("user %d was handed out again straight after it was released", first)
+	}
+}
+
+func TestAProcessCountsAsAliveUntilAllItsThreadsAreGone(t *testing.T) {
+	status := func(state string, threads int, uids string) string {
+		return "Name:\tx\nState:\t" + state + "\nUid:\t" + uids + "\nThreads:\t" + fmt.Sprint(threads) + "\n"
+	}
+	cases := map[string]struct {
+		status string
+		want   bool
+	}{
+		"running as the user":                  {status("S (sleeping)", 1, "20000\t20000\t20000\t20000"), true},
+		"user only as saved id":                {status("S (sleeping)", 1, "0\t0\t20000\t0"), true},
+		"another user":                         {status("S (sleeping)", 1, "20001\t20001\t20001\t20001"), false},
+		"a zombie with nothing left":           {status("Z (zombie)", 1, "20000\t20000\t20000\t20000"), false},
+		"main thread gone, other threads live": {status("Z (zombie)", 3, "20000\t20000\t20000\t20000"), true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := console.LivesAs(tc.status, "20000"); got != tc.want {
+				t.Errorf("LivesAs = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
