@@ -41,6 +41,12 @@ type ConsoleDeps struct {
 	AllowedHosts       []string
 	MaxPerSession      int           // 0 means 5
 	TicketTTL          time.Duration // 0 means 30 seconds
+	// Isolation runs each console as a user of its own. Without it a console
+	// runs as the server's own user and can read what other consoles hold.
+	Isolation *console.Isolation
+	// AllowSharedKubeUID lets a Kubernetes console run without Isolation. A
+	// Kubernetes console is a shell, so this is for development only.
+	AllowSharedKubeUID bool
 }
 
 const (
@@ -122,6 +128,10 @@ func (s *server) issueTicket(w http.ResponseWriter, r *http.Request) {
 		}
 		if !kube && !console.IsDatabase(in.Engine) {
 			writeError(w, http.StatusBadRequest, "Database credentials only open a database console.")
+			return
+		}
+		if in.Engine == console.EngineKubernetes && s.Console.Isolation == nil && !s.Console.AllowSharedKubeUID {
+			writeError(w, http.StatusServiceUnavailable, "Kubernetes consoles are off: this server does not keep consoles apart from each other. Ask an administrator to set console-uid-base.")
 			return
 		}
 		if !console.ValidEngine(in.Engine) || s.Console.Engines[in.Engine] == nil {
@@ -369,13 +379,17 @@ func (s *server) console(w http.ResponseWriter, r *http.Request) {
 		stop("no console is available for this database")
 		return
 	}
-	proc, err = console.Start(eng, console.Spec{
+	proc, err = console.StartWith(s.Console.Isolation, eng, console.Spec{
 		Host: l.Target.Host, Port: l.Target.Port, Database: l.Target.Database, Namespace: l.Namespace,
 		Username: l.Username, Password: l.Password,
 		TLS: s.tlsFor(l.Target), Client: l.Client,
 	})
 	if err != nil {
 		s.Log.Error("starting the console failed", "user", sess.Username, "err", err)
+		if errors.Is(err, console.ErrNoUser) {
+			stop("too many consoles are open on this server")
+			return
+		}
 		stop("could not start the console")
 		return
 	}

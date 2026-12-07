@@ -29,44 +29,76 @@ type Process struct {
 	dir  string
 	done chan struct{}
 	once sync.Once
+	iso  *Isolation // nil when the console runs as the server's own user
+	uid  uint32
 }
 
 // Start launches the engine's client in a new terminal. It runs with a small
 // environment of its own so nothing of Leaseway's leaks into it. Each console
 // gets a private directory that holds its files and acts as HOME, and is
-// removed when the console ends.
-func Start(eng Engine, spec Spec) (*Process, error) {
+// removed when the console ends. The console runs as the server's own user;
+// StartWith can give it a user of its own.
+func Start(eng Engine, spec Spec) (*Process, error) { return StartWith(nil, eng, spec) }
+
+// StartWith is Start with the console run as a user taken from iso, which may
+// be nil. The user has no access to the server's or another console's files.
+func StartWith(iso *Isolation, eng Engine, spec Spec) (*Process, error) {
 	if spec.Cols == 0 {
 		spec.Cols = 80
 	}
 	if spec.Rows == 0 {
 		spec.Rows = 24
 	}
+	var uid uint32
+	if iso != nil {
+		var err error
+		if uid, err = iso.acquire(); err != nil {
+			return nil, err
+		}
+	}
 	dir, err := os.MkdirTemp("", "leaseway-console-")
 	if err != nil {
+		if iso != nil {
+			iso.release(uid)
+		}
 		return nil, err
 	}
 	fail := func(err error) (*Process, error) {
-		_ = os.RemoveAll(dir)
+		if iso != nil {
+			iso.finish(uid, dir)
+		} else {
+			_ = os.RemoveAll(dir)
+		}
 		return nil, err
 	}
 	c, err := eng.Prepare(spec, dir)
 	if err != nil {
 		return fail(err)
 	}
-	cmd := exec.Command(c.Path, c.Args...)
-	cmd.Dir = dir
-	cmd.Env = append([]string{
+	attrs := &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	env := []string{
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 		"TERM=xterm-256color",
 		"LANG=C.UTF-8",
 		"HOME=" + dir,
-	}, c.Env...)
-	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: spec.Cols, Rows: spec.Rows})
+	}
+	if iso != nil {
+		if err := handOver(dir, uid); err != nil {
+			return fail(fmt.Errorf("prepare console user: %w", err))
+		}
+		attrs.Credential = credential(uid)
+		// The user has no entry in /etc/passwd, so programs that look the user
+		// up (k9s does) fall back to these.
+		env = append(env, "TMPDIR="+dir, "USER=console", "LOGNAME=console")
+	}
+	cmd := exec.Command(c.Path, c.Args...)
+	cmd.Dir = dir
+	cmd.Env = append(env, c.Env...)
+	f, err := pty.StartWithAttrs(cmd, &pty.Winsize{Cols: spec.Cols, Rows: spec.Rows}, attrs)
 	if err != nil {
 		return fail(fmt.Errorf("start console: %w", err))
 	}
-	p := &Process{cmd: cmd, pty: f, dir: dir, done: make(chan struct{})}
+	p := &Process{cmd: cmd, pty: f, dir: dir, done: make(chan struct{}), iso: iso, uid: uid}
 	go func() {
 		_ = cmd.Wait()
 		close(p.done)
@@ -87,6 +119,9 @@ func (p *Process) Resize(cols, rows uint16) error {
 	return pty.Setsize(p.pty, &pty.Winsize{Cols: cols, Rows: rows})
 }
 
+// Pid is the process id of the console's own process.
+func (p *Process) Pid() int { return p.cmd.Process.Pid }
+
 // Dir is the private directory of this console, for tests.
 func (p *Process) Dir() string { return p.dir }
 
@@ -101,10 +136,18 @@ func (p *Process) Close() {
 			case <-p.done:
 			case <-time.After(2 * time.Second):
 				_ = syscall.Kill(-pid, syscall.SIGKILL)
-				<-p.done
+				// Bounded: a process that cannot be signalled must not hold the caller.
+				select {
+				case <-p.done:
+				case <-time.After(5 * time.Second):
+				}
 			}
 		}
 		_ = p.pty.Close()
-		_ = os.RemoveAll(p.dir)
+		if p.iso != nil {
+			p.iso.finish(p.uid, p.dir)
+		} else {
+			_ = os.RemoveAll(p.dir)
+		}
 	})
 }

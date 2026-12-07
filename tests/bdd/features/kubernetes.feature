@@ -131,6 +131,14 @@ Feature: Kubernetes consoles
     Then Leaseway answers with status 400
     And the error says "A Kubernetes credential only opens a Kubernetes console."
 
+  Scenario: A Kubernetes console is refused when consoles are not kept apart
+    Given Kubernetes consoles are not allowed to share the server's user
+    And I am signed in as "alice"
+    And I request a Kubernetes token for the role "viewer" in the namespace "dev"
+    When I ask for a console on my credential for the engine "kubernetes" at "k8s.example" port 6443
+    Then Leaseway answers with status 503
+    And the error says "Kubernetes consoles are off: this server does not keep consoles apart from each other. Ask an administrator to set console-uid-base."
+
   Scenario: A Kubernetes console takes no client certificate
     Given the Vault knows the API server "https://k8s.example:6443"
     And I am signed in as "alice"

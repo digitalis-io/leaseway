@@ -126,6 +126,8 @@ extraEnv:
 | `certs.existingSecret` | string | none | `leaseway-certs` |
 | `tls.existingSecret` | string | none (plain HTTP in the pod) | `leaseway-tls` |
 | `tmp.medium`, `tmp.sizeLimit` | string | `Memory`, `64Mi` | `""`, `256Mi` |
+| `consoleIsolation.enabled` | bool | `false` | `true`. Runs each console as its own user, and is needed for Kubernetes consoles. Runs the pod as root with only `SETUID`, `SETGID`, `CHOWN` and `KILL`, so the namespace must allow the baseline Pod Security level. |
+| `consoleIsolation.uidBase`, `consoleIsolation.uidCount` | int | `20000`, `1000` | `30000`, `200`. The count is also the most consoles open at once. |
 | `ingress.enabled`, `ingress.host` | bool, string | `false`, none | `true`, `leaseway.example.com` |
 | `ingress.className`, `ingress.tlsSecretName` | string | none | `nginx`, `leaseway-tls` |
 | `networkPolicy.enabled`, `networkPolicy.from`, `networkPolicy.egress` | bool, list, list | `false`, any, unrestricted | `true` |

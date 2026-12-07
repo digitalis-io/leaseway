@@ -56,7 +56,7 @@ RUN apk add --no-cache curl && \
     tar -xzf /tmp/k9s.tgz -C /usr/local/bin k9s
 
 FROM alpine:3
-RUN apk add --no-cache ca-certificates postgresql17-client && \
+RUN apk add --no-cache ca-certificates postgresql17-client tini && \
     addgroup -S leaseway && adduser -S -G leaseway -H -h /nonexistent leaseway
 COPY --from=cqlai /usr/local/bin/cqlai /usr/local/bin/cqlai
 COPY --from=kube /usr/local/bin/kubectl /usr/local/bin/k9s /usr/local/bin/
@@ -66,4 +66,6 @@ EXPOSE 8080
 # Binding a non-loopback address needs TLS or LEASEWAY_ALLOW_INSECURE_LISTEN=true
 # behind a proxy that terminates TLS. Neither is assumed here.
 ENV LEASEWAY_LISTEN=0.0.0.0:8080
-ENTRYPOINT ["/usr/local/bin/leaseway"]
+# tini is the init process: consoles can leave orphaned children behind, and
+# something has to reap them.
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/leaseway"]

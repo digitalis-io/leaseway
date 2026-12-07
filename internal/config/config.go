@@ -60,8 +60,15 @@ type Config struct {
 	CQLAIPath       string
 	PSQLPath        string
 	KubeShell       string
-	MaxConsoles     int // per session
-	ConsoleIdle     time.Duration
+	// ConsoleUIDBase, when set, runs every console as its own user taken from
+	// ConsoleUIDCount ids starting here. It needs root with a few capabilities.
+	ConsoleUIDBase  int
+	ConsoleUIDCount int
+	// KubeAllowSharedUID lets Kubernetes consoles run as the server's own
+	// user. A console is a shell, so this lets one user read another's files.
+	KubeAllowSharedUID bool
+	MaxConsoles        int // per session
+	ConsoleIdle        time.Duration
 
 	// Clusters are the named places a console can connect to: the ones in
 	// -clusters-file plus, when -cql-host is set, one called "default".
@@ -166,6 +173,18 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.CQLAIPath, "cqlai-path", env("LEASEWAY_CQLAI_PATH", "cqlai"), "cqlai binary")
 	fs.StringVar(&c.PSQLPath, "psql-path", env("LEASEWAY_PSQL_PATH", "psql"), "psql binary, for PostgreSQL consoles")
 	fs.StringVar(&c.KubeShell, "kube-shell", env("LEASEWAY_KUBE_SHELL", "/bin/sh"), "shell for Kubernetes consoles; kubectl and k9s must be on /usr/local/bin, /usr/bin or /bin")
+	uidBase, err := envInt("LEASEWAY_CONSOLE_UID_BASE", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	uidCount, err := envInt("LEASEWAY_CONSOLE_UID_COUNT", 1000)
+	if err != nil {
+		return Config{}, err
+	}
+	fs.IntVar(&c.ConsoleUIDBase, "console-uid-base", uidBase, "run each console as its own user, with ids from this one up; needs root with the SETUID, SETGID, CHOWN and KILL capabilities; 0 turns it off")
+	fs.IntVar(&c.ConsoleUIDCount, "console-uid-count", uidCount, "how many console users there are, and so how many consoles can be open at once")
+	fs.BoolVar(&c.KubeAllowSharedUID, "kube-allow-shared-uid", envBool("LEASEWAY_KUBE_ALLOW_SHARED_UID"),
+		"UNSAFE: run Kubernetes consoles as the server's own user, so one user can read another's token; for development only")
 	fs.IntVar(&c.MaxConsoles, "max-consoles", maxConsoles, "open consoles allowed per session")
 	fs.DurationVar(&c.ConsoleIdle, "console-idle", consoleIdle, "close a console after this long without typing; 0 turns it off")
 	clustersFile := fs.String("clusters-file", env("LEASEWAY_CLUSTERS_FILE", ""), "YAML file naming the clusters a console can connect to")
@@ -247,6 +266,11 @@ func (c Config) validate() error {
 	}
 	if c.KubeShell == "" {
 		return errors.New("kube-shell must not be empty")
+	}
+	if c.ConsoleUIDBase != 0 {
+		if _, err := console.NewIsolation(c.ConsoleUIDBase, c.ConsoleUIDCount); err != nil {
+			return fmt.Errorf("console-uid-base: %w", err)
+		}
 	}
 	if c.ConsoleIdle < 0 {
 		return errors.New("console-idle must not be negative")

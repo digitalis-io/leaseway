@@ -57,6 +57,14 @@
         "sizeLimit": {"type": "string"}
       }
     },
+    "consoleIsolation": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "uidBase": {"type": "integer", "minimum": 1000},
+        "uidCount": {"type": "integer", "minimum": 1}
+      }
+    },
     "service": {
       "type": "object",
       "properties": {

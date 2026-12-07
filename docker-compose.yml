@@ -96,7 +96,15 @@ services:
       - ./dev/certs:/certs:ro
     ports:
       - "127.0.0.1:8080:8080"
+    # Each console runs as its own unprivileged user, so one console cannot read
+    # another's token. That takes root with just the four capabilities the
+    # server needs to start, kill and clean up after those users.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
+    security_opt: ["no-new-privileges:true"]
     environment:
+      LEASEWAY_CONSOLE_UID_BASE: "20000"
       LEASEWAY_VAULT_ADDR: http://openbao:8200
       LEASEWAY_AUTH_MOUNTS: userpass
       LEASEWAY_CLUSTERS_FILE: /etc/leaseway/clusters.yaml

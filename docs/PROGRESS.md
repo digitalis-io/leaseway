@@ -18,13 +18,14 @@ Leaseway signs a user in to OpenBao or Vault, issues dynamic database credential
 | Client certificates | Four sources: files on the server, a Vault KV secret, Vault PKI, or an upload by the user. Checked for matching and expiry before use. |
 | Engines | `cassandra`, `postgres` and `kubernetes`, each a small implementation of one interface. |
 | Kubernetes | Service account tokens from the Kubernetes secrets engine for a chosen namespace. The console is a shell with kubectl and k9s and a private kubeconfig. |
-| Image | Multi-stage Dockerfile, non-root, `cqlai` 0.4.5, kubectl 1.37.3 and k9s 0.51.0 checked against pinned hashes, `psql` included. |
+| Console users | With `console-uid-base` set, every console runs as its own unprivileged user. The server runs as root with `SETUID`, `SETGID`, `CHOWN` and `KILL` only, and Kubernetes consoles are refused without it. |
+| Image | Multi-stage Dockerfile, non-root by default (root with four capabilities when console users are on), `tini` as init, `cqlai` 0.4.5, kubectl 1.37.3 and k9s 0.51.0 checked against pinned hashes, `psql` included. |
 
 ## Plan tasks
 
 | Task | State |
 |------|-------|
-| 0.1 `cqlai` behaviour | Done. Version pinned to 0.4.4. |
+| 0.1 `cqlai` behaviour | Done. Version pinned to 0.4.5. |
 | 0.2 Name | Done. Renamed from Keyhole to Leaseway. |
 | 1 Scaffold | Done. |
 | 2 Dev stack | Done. Also holds PostgreSQL and a mutual TLS front for Cassandra. |
@@ -71,7 +72,9 @@ Leaseway signs a user in to OpenBao or Vault, issues dynamic database credential
 ## Known limits
 
 - `cqlai` 0.4.4 checks the server certificate against the IP it connects to, never the host name, and ignores `hostVerification`. Verified TLS needs an IP SAN; otherwise use `verify: false`. The cluster at `10.0.0.10` has no SANs, so it is set to `verify: false`.
-- Every console runs as the same unix user in one container, so one user's process could read another's environment. Acceptable for a single user; a shared deployment needs one of the options in `RESEARCH.md`. A Kubernetes console is a full shell (as is `\!` in psql), which makes this easy to do, and also reaches the server's mounted keys and, where same-user tracing is allowed, Leaseway's memory with every session's Vault token.
+- Without `console-uid-base`, every console runs as the server's own unix user, so one user's process can read another's environment, and Kubernetes consoles are off. A shell (as is `\!` in psql) makes this easy to do. With it, a console is a user of its own and cannot read other consoles or the server.
+- Console users share the container's network, so a console can reach Vault and anything else the pod can. It holds no Vault token, but a network policy is the only thing that stops it reaching the API server or other services. Files the server mounts that are readable by all users, such as CA files, can be read by a console.
+- A console can fill `/tmp` or start many processes; only the container's own limits stop that. The number of users in the pool also limits how many consoles are open at once.
 - Revoking a Kubernetes lease deletes what Vault created. A role with a fixed `service_account_name` creates only a token, which stays valid until its own TTL.
 - Leaseway has no setting for a CA file for the Vault connection itself, so a Vault behind a private CA will be refused.
 - Expired Vault tokens and missing policy both come back from Vault as 403, so the page can show the typed-entry form for an expired token.

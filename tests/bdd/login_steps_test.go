@@ -350,6 +350,7 @@ type loginWorld struct {
 	consoleBin   string
 	pgBin        string
 	kubeBin      string
+	strictKube   bool // Kubernetes consoles may not share the server's user
 	kubeRole     string
 	cqlHost      string // address configured for every console
 	cqlHostSet   bool
@@ -460,7 +461,8 @@ func (w *loginWorld) startApp() error {
 				console.EngineKubernetes: console.Kubernetes{Shell: w.kubeBin},
 			},
 			Clusters: cfg.Clusters, TLS: console.TLS{CAFile: w.serverCA},
-			MaxPerSession: w.maxConsoles, TicketTTL: w.ticketTTL, AllowedHosts: w.allowedHosts, DisallowSkipVerify: w.noSkip, AllowUpload: w.allowUpload,
+			AllowSharedKubeUID: !w.strictKube,
+			MaxPerSession:      w.maxConsoles, TicketTTL: w.ticketTTL, AllowedHosts: w.allowedHosts, DisallowSkipVerify: w.noSkip, AllowUpload: w.allowUpload,
 			IdleTimeout: w.consoleIdle,
 		},
 	})

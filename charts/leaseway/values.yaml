@@ -88,6 +88,18 @@ tmp:
   medium: Memory
   sizeLimit: 64Mi
 
+# Run every console as a user of its own, so a console cannot read the token or
+# files of another. Kubernetes consoles are a shell and stay off until this is on.
+# It runs the pod as root with only the SETUID, SETGID, CHOWN and KILL
+# capabilities (the namespace must allow the baseline Pod Security level), and
+# each console drops to an unprivileged user with no capabilities.
+consoleIsolation:
+  enabled: false
+  # First user id of the pool and how many there are. The count is also the most
+  # consoles that can be open at once.
+  uidBase: 20000
+  uidCount: 1000
+
 serviceAccount:
   create: true
   # Name to use. Defaults to the full name when empty.

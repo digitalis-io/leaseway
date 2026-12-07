@@ -215,6 +215,10 @@ func registerKubernetesSteps(sc *godog.ScenarioContext, w *loginWorld) {
 		b, _ := json.Marshal(map[string]any{"engine": engine, "host": host, "port": port})
 		return w.send("POST", "/api/leases/"+url.PathEscape(w.leaseID)+"/console", string(b), true)
 	})
+	sc.Step(`^Kubernetes consoles are not allowed to share the server's user$`, func() error {
+		w.strictKube = true
+		return w.startApp()
+	})
 	sc.Step(`^I ask for a console on my credential with a Vault client certificate$`, func() error {
 		b, _ := json.Marshal(map[string]any{"client": map[string]any{"source": "vault_kv", "mount": "secret", "path": "x"}})
 		return w.send("POST", "/api/leases/"+url.PathEscape(w.leaseID)+"/console", string(b), true)

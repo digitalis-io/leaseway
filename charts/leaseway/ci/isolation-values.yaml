@@ -1,0 +1,9 @@
+image:
+  repository: registry.example.com/leaseway
+  tag: "0.1.0"
+config:
+  vaultAddr: https://vault.example.com:8200
+consoleIsolation:
+  enabled: true
+  uidBase: 30000
+  uidCount: 200
