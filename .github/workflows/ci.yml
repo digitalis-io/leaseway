@@ -19,6 +19,16 @@ jobs:
           go-version-file: go.mod
       - run: make vet test bdd
 
+  isolation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go mod download
+      - run: make isolation
+
   web:
     runs-on: ubuntu-latest
     defaults:
@@ -53,7 +63,7 @@ jobs:
           done
 
   image:
-    needs: [go, web, helm]
+    needs: [go, isolation, web, helm]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
