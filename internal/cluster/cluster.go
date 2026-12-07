@@ -1,7 +1,7 @@
 // Package cluster holds the named places a console can connect to. An
-// administrator defines them in a YAML file; each says what kind of database it
-// is, where it listens, how to reach it over TLS and which Vault credentials it
-// serves.
+// administrator defines them in a YAML file; each says what kind of database or
+// Kubernetes cluster it is, where it listens, how to reach it over TLS and which
+// Vault credentials it serves.
 package cluster
 
 import (
@@ -103,7 +103,20 @@ func Check(in []Profile) ([]Profile, error) {
 		}
 		seen[p.Name] = true
 		if !console.ValidEngine(p.Engine) {
-			return nil, fmt.Errorf("%s: engine %q is not supported (use cassandra or postgres)", where, p.Engine)
+			return nil, fmt.Errorf("%s: engine %q is not supported (use cassandra, postgres or kubernetes)", where, p.Engine)
+		}
+		if p.Engine == console.EngineKubernetes {
+			if p.Match.Connection != "" {
+				return nil, fmt.Errorf("%s: match.connection does not apply to kubernetes", where)
+			}
+			if p.Database != "" {
+				return nil, fmt.Errorf("%s: database does not apply to kubernetes", where)
+			}
+			if p.TLS.Client != nil {
+				return nil, fmt.Errorf("%s: tls.client does not apply to kubernetes; the console signs in with its token", where)
+			}
+			// The API server always speaks TLS.
+			p.TLS.Enabled = true
 		}
 		host, port, err := splitAddress(p.Address, p.Engine)
 		if err != nil {
@@ -180,6 +193,10 @@ func Pick(profiles []Profile, mount, connection, engine string) (Profile, bool) 
 		if engine != "" && p.Engine != engine {
 			continue
 		}
+		// An unknown engine is a database one; a Kubernetes cluster never fits it.
+		if engine == "" && p.Engine == console.EngineKubernetes {
+			continue
+		}
 		score := 0
 		switch {
 		case p.Match.empty():
@@ -200,7 +217,7 @@ func Pick(profiles []Profile, mount, connection, engine string) (Profile, bool) 
 	if bestScore > 0 && !tied {
 		return best, true
 	}
-	if bestScore == 0 && len(profiles) == 1 && profiles[0].Match.empty() && (engine == "" || profiles[0].Engine == engine) {
+	if bestScore == 0 && len(profiles) == 1 && profiles[0].Match.empty() && ((engine == "" && console.IsDatabase(profiles[0].Engine)) || profiles[0].Engine == engine) {
 		return profiles[0], true
 	}
 	return Profile{}, false

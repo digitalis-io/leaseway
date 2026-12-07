@@ -25,11 +25,13 @@ type Authenticator interface {
 	OIDCStart(ctx context.Context, mount, role, redirectURI, clientNonce string) (authURL, state string, err error)
 	OIDCCallback(ctx context.Context, mount, state, code, clientNonce string) (vault.Token, error)
 	LookupSelf(ctx context.Context, token logging.Secret) (string, error)
-	DatabaseMounts(ctx context.Context, token logging.Secret) ([]string, error)
+	SecretMounts(ctx context.Context, token logging.Secret) ([]vault.Mount, error)
 	ListRoles(ctx context.Context, token logging.Secret, mount string) ([]string, error)
 	RoleConnection(ctx context.Context, token logging.Secret, mount, role string) (string, error)
 	ConnectionTarget(ctx context.Context, token logging.Secret, mount, connection string) (vault.Target, error)
 	ReadCreds(ctx context.Context, token logging.Secret, mount, role string) (vault.Creds, error)
+	KubernetesCreds(ctx context.Context, token logging.Secret, mount, role, namespace string) (vault.KubeCreds, error)
+	KubernetesTarget(ctx context.Context, token logging.Secret, mount string) (vault.KubeTarget, error)
 	RevokeLease(ctx context.Context, token logging.Secret, leaseID string) error
 	RevokeSelf(ctx context.Context, token logging.Secret) error
 	ReadKV(ctx context.Context, token logging.Secret, mount, path string, version int) (map[string]string, error)

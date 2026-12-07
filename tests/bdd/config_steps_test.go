@@ -45,6 +45,9 @@ func initConfigSteps(sc *godog.ScenarioContext) {
 		w.load("-session-idle", idle, "-session-max", max)
 	})
 	sc.Step(`^I start with the console idle time "([^"]*)"$`, func(v string) { w.load("-console-idle", v) })
+	sc.Step(`^I start with console users from "([^"]*)" for "([^"]*)"$`, func(base, count string) {
+		w.load("-console-uid-base", base, "-console-uid-count", count)
+	})
 	sc.Step(`^I start with the sign-in methods "([^"]*)"$`, func(v string) { w.load("-auth-mounts", v) })
 	sc.Step(`^I start with the public address "([^"]*)"$`, func(v string) { w.load("-public-url", v) })
 	sc.Step(`^I start with the database host "([^"]*)" and port "([^"]*)"$`, func(host, port string) {

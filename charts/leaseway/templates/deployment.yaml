@@ -37,16 +37,33 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- $podSecurity := deepCopy .Values.podSecurityContext }}
+        {{- if .Values.consoleIsolation.enabled }}
+        {{- /* The server starts consoles as other users, which only root can do. */}}
+        {{- $_ := set $podSecurity "runAsNonRoot" false }}
+        {{- $_ := set $podSecurity "runAsUser" 0 }}
+        {{- $_ := set $podSecurity "runAsGroup" 0 }}
+        {{- end }}
+        {{- toYaml $podSecurity | nindent 8 }}
       containers:
         - name: leaseway
           image: {{ include "leaseway.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- $security := deepCopy .Values.securityContext }}
+            {{- if .Values.consoleIsolation.enabled }}
+            {{- $_ := set $security "capabilities" (dict "drop" (list "ALL") "add" (list "SETUID" "SETGID" "CHOWN" "KILL")) }}
+            {{- end }}
+            {{- toYaml $security | nindent 12 }}
           env:
             - name: LEASEWAY_LISTEN
               value: "0.0.0.0:8080"
+            {{- if .Values.consoleIsolation.enabled }}
+            - name: LEASEWAY_CONSOLE_UID_BASE
+              value: {{ .Values.consoleIsolation.uidBase | quote }}
+            - name: LEASEWAY_CONSOLE_UID_COUNT
+              value: {{ .Values.consoleIsolation.uidCount | quote }}
+            {{- end }}
             - name: LEASEWAY_VAULT_ADDR
               value: {{ required "config.vaultAddr is required" .Values.config.vaultAddr | quote }}
             {{- if .Values.tls.existingSecret }}

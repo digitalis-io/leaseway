@@ -139,3 +139,37 @@ func TestFindAndName(t *testing.T) {
 		t.Error("ValidName")
 	}
 }
+
+func TestKubernetesClusters(t *testing.T) {
+	ps := parse(t, `
+clusters:
+  - name: k8s
+    engine: kubernetes
+    address: api.k8s.internal
+    match: {mount: kubernetes}
+    tls: {verify: false}
+`)
+	tg := ps[0].Target()
+	if tg.Port != 6443 || !tg.TLS || !tg.SkipVerify || tg.Engine != "kubernetes" {
+		t.Errorf("target %+v", tg)
+	}
+	if p, ok := cluster.Pick(ps, "kubernetes", "", "kubernetes"); !ok || p.Name != "k8s" {
+		t.Error("the Kubernetes cluster was not picked for its mount")
+	}
+	lone := parse(t, "clusters:\n  - {name: k, engine: kubernetes, address: h}\n")
+	if _, ok := cluster.Pick(lone, "database", "", ""); ok {
+		t.Error("a lone Kubernetes cluster was used for a database credential")
+	}
+	if p, ok := cluster.Pick(lone, "kubernetes", "", "kubernetes"); !ok || p.Name != "k" {
+		t.Error("a lone Kubernetes cluster was not used for a Kubernetes credential")
+	}
+	for name, doc := range map[string]string{
+		"connection": "clusters:\n  - {name: k, engine: kubernetes, address: h, match: {mount: m, connection: c}}\n",
+		"database":   "clusters:\n  - {name: k, engine: kubernetes, address: h, database: d}\n",
+		"client":     "clusters:\n  - {name: k, engine: kubernetes, address: h, tls: {client: {source: upload}}}\n",
+	} {
+		if _, err := cluster.Parse([]byte(doc)); err == nil || !strings.Contains(err.Error(), "does not apply to kubernetes") {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+}

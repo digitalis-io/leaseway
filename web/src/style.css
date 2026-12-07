@@ -146,7 +146,12 @@ input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px 
   padding: 7px 0;
 }
 .role + .role { border-top: 1px dashed var(--line); }
-.role button { padding: 7px 14px; font-size: 13px; }
+.role button { padding: 7px 14px; font-size: 13px; white-space: nowrap; }
+/* A Kubernetes role takes a namespace: the field gets its own line under the name. */
+.role.kube { flex-wrap: wrap; }
+.role.kube > span { flex: 1 0 100%; }
+.role.kube input { flex: 1 1 0; min-width: 0; padding: 7px 10px; font-size: 13px; }
+.namespace { color: var(--ink-soft); font-weight: 500; }
 
 /* ---- leases: one compact row each; the draining bar is the lease made visible ---- */
 .leases { display: grid; gap: 10px; }

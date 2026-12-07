@@ -21,7 +21,10 @@ const CLUSTERS = [
   { name: "prod-cassandra", engine: "cassandra", address: "10.0.0.10:9042", tls: true, verify: true },
   { name: "staging-cassandra", engine: "cassandra", address: "stg.internal:9042", tls: true, verify: false, client_source: "vault_kv" },
   { name: "byo-cassandra", engine: "cassandra", address: "byo.internal:9142", tls: true, verify: true, client_source: "upload" },
+  { name: "prod-k8s", engine: "kubernetes", address: "10.0.0.20:6443", tls: true, verify: true },
 ];
+// A Kubernetes secrets mount: role -> namespaces it allows. Vault does not say where the API server is.
+const KUBE = { kubernetes: { viewer: ["dev", "staging"], "dev-only": ["dev"] } };
 const ALLOW_UPLOAD = process.env.MOCK_ALLOW_UPLOAD !== "0";
 const looksLikePem = (t, what) => typeof t === "string" && t.includes(`-----BEGIN ${what}`);
 const HIDDEN = { locked: ["reports"] };
@@ -48,7 +51,8 @@ function view(l) {
   const ms = l.expiresAt - Date.now();
   return {
     target: l.target ?? null,
-    id: l.id, mount: l.mount, role: l.role, username: l.username,
+    id: l.id, mount: l.mount, role: l.role, kind: l.kind, username: l.username,
+    ...(l.namespace ? { namespace: l.namespace } : {}),
     ttl_seconds: Math.max(0, Math.ceil(ms / 1000)), expires_at: new Date(l.expiresAt).toISOString(),
   };
 }
@@ -144,19 +148,37 @@ const server = createServer(async (req, res) => {
     if (path === "/api/clusters") return send(res, 200, CLUSTERS);
     if (path === "/api/features") return send(res, 200, { cert_upload: ALLOW_UPLOAD });
     if (path === "/api/mounts") {
-      if (s.username === "nolist") return fail(res, 403, "Your account is not allowed to list database mounts.");
-      return send(res, 200, [...Object.keys(ROLES), ...Object.keys(HIDDEN)].map((p) => ({ path: p })));
+      if (s.username === "nolist") return fail(res, 403, "Your account is not allowed to list secrets mounts.");
+      return send(res, 200, [
+        ...[...Object.keys(ROLES), ...Object.keys(HIDDEN)].map((p) => ({ path: p, type: "database" })),
+        ...Object.keys(KUBE).map((p) => ({ path: p, type: "kubernetes" })),
+      ]);
     }
     if (parts[0] === "api" && parts[1] === "mounts" && parts[3] === "roles" && parts.length === 4) {
       if (HIDDEN[parts[2]]) return fail(res, 403, `Your account is not allowed to list the roles of ${parts[2]}.`);
+      if (KUBE[parts[2]]) return send(res, 200, Object.keys(KUBE[parts[2]]));
       return ROLES[parts[2]] ? send(res, 200, ROLES[parts[2]]) : fail(res, 404, "Unknown mount.");
     }
     if (parts[0] === "api" && parts[1] === "mounts" && parts[3] === "roles" && parts[5] === "leases" && req.method === "POST") {
       const [mount, role] = [parts[2], parts[4]];
+      const given = await body(req);
+      if (given.type === "kubernetes") {
+        const allowed = KUBE[mount]?.[role];
+        if (!allowed) return fail(res, 404, `There is no role ${role} on ${mount}.`);
+        if (given.namespace && !/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/.test(given.namespace)) return fail(res, 400, "That is not a valid namespace name.");
+        const ns = given.namespace || (allowed.length === 1 ? allowed[0] : "");
+        if (!ns) return fail(res, 400, `The role ${role} allows more than one namespace. Enter the namespace to work in.`);
+        if (!allowed.includes(ns)) return fail(res, 400, `Vault refused: kubernetes_namespace '${ns}' is not present in role's allowed_kubernetes_namespaces or does not match role's label selector allowed_kubernetes_namespace_selector.`);
+        const id = rid(12);
+        const l = { id, mount, role, kind: "kubernetes", namespace: ns, target: null, username: `v-${s.username}-${role}-${rid(3)}`, expiresAt: Date.now() + s.ttl * 1000, sockets: new Set(), timer: null };
+        l.timer = setTimeout(() => revoke(s, id), s.ttl * 1000);
+        s.leases.set(id, l);
+        return send(res, 201, view(l));
+      }
       if (!ROLES[mount]?.includes(role) && !HIDDEN[mount]?.includes(role)) return fail(res, 404, "Unknown role.");
       if (role === "denied") return fail(res, 403, `Your policy does not allow reading ${mount}/creds/${role}.`);
       const id = rid(12); // opaque handle, like the real backend
-      const l = { id, mount, role, target: HIDDEN[mount] ? null : { engine: "cassandra", host: "cassandra.internal", port: 9042, tls: false, skip_verify: false, source: "vault" }, username: `v_userpass_${s.username}_${role}_${rid(4)}_${++seq}`, expiresAt: Date.now() + s.ttl * 1000, sockets: new Set(), timer: null };
+      const l = { id, mount, role, kind: "database", target: HIDDEN[mount] ? null : { engine: "cassandra", host: "cassandra.internal", port: 9042, tls: false, skip_verify: false, source: "vault" }, username: `v_userpass_${s.username}_${role}_${rid(4)}_${++seq}`, expiresAt: Date.now() + s.ttl * 1000, sockets: new Set(), timer: null };
       l.timer = setTimeout(() => revoke(s, id), s.ttl * 1000);
       s.leases.set(id, l);
       return send(res, 201, view(l));
@@ -173,15 +195,17 @@ const server = createServer(async (req, res) => {
           if (given.host !== undefined) return fail(res, 400, "Choose a cluster or type an address, not both.");
           const c = CLUSTERS.find((x) => x.name === given.cluster);
           if (!c) return fail(res, 400, `There is no cluster called ${given.cluster}.`);
+          if ((c.engine === "kubernetes") !== (l.kind === "kubernetes")) return fail(res, 400, `The cluster ${c.name} does not take this kind of credential.`);
           const i = c.address.lastIndexOf(":");
           l.target = { engine: c.engine, host: c.address.slice(0, i), port: Number(c.address.slice(i + 1)), tls: c.tls, skip_verify: c.tls && !c.verify, cluster: c.name, source: "cluster", ...(c.client_source ? { client_source: c.client_source } : {}) };
         } else if (given.host !== undefined) {
           if (!/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(given.host)) return fail(res, 400, "Database address: enter a host name or IP address.");
           if (given.skip_verify && !given.tls) return fail(res, 400, "Skipping the certificate check only applies with TLS.");
+          if (l.kind === "kubernetes") Object.assign(given, { engine: "kubernetes", tls: true, database: undefined });
           const engine = given.engine || "cassandra";
-          if (!["cassandra", "postgres"].includes(engine)) return fail(res, 400, "No console is available for that kind of database.");
+          if (l.kind !== "kubernetes" && !["cassandra", "postgres"].includes(engine)) return fail(res, 400, "Database credentials only open a database console.");
           if (given.database && !/^[A-Za-z0-9_.$-]{1,63}$/.test(given.database)) return fail(res, 400, "Database name: use letters, digits and . _ $ - only.");
-          l.target = { engine, host: given.host, port: given.port || (engine === "postgres" ? 5432 : 9042), tls: !!given.tls, skip_verify: !!given.skip_verify, source: "user", ...(engine === "postgres" && given.database ? { database: given.database } : {}) };
+          l.target = { engine, host: given.host, port: given.port || { postgres: 5432, kubernetes: 6443 }[engine] || 9042, tls: !!given.tls, skip_verify: !!given.skip_verify, source: "user", ...(engine === "postgres" && given.database ? { database: given.database } : {}) };
         }
         if (given.client !== undefined) {
           const c = given.client;
@@ -200,7 +224,10 @@ const server = createServer(async (req, res) => {
         } else if (l.target?.client_source === "upload" && l.target.source === "cluster") {
           return fail(res, 400, "Provide the client certificate and key.");
         }
-        if (!l.target) return send(res, 422, { error: "Where is the database? Enter its host and port.", needs_target: true });
+        if (!l.target) {
+          const what = l.kind === "kubernetes" ? "the Kubernetes API server" : "the database";
+          return send(res, 422, { error: `Where is ${what}? Enter its host and port.`, needs_target: true });
+        }
         if (l.sockets.size >= 1) return fail(res, 429, "This credential already has a console open.");
         const ticket = rid(16);
         s.tickets.set(ticket, { id, until: Date.now() + 30_000 });
@@ -236,8 +263,10 @@ function shell(s, l, ws) {
   l.sockets.add(ws);
   let line = "";
   const out = (t) => ws.send(Buffer.from(t));
-  const prompt = l.target?.engine === "postgres" ? "postgres=> " : "cqlai> ";
-  out(`Connected as ${l.username}\r\n${l.target?.engine === "postgres" ? "psql" : "cqlai"} (mock)\r\n${prompt}`);
+  const engine = l.target?.engine;
+  const prompt = engine === "postgres" ? "postgres=> " : engine === "kubernetes" ? `${l.namespace} $ ` : "cqlai> ";
+  const program = engine === "postgres" ? "psql" : engine === "kubernetes" ? "shell with kubectl and k9s" : "cqlai";
+  out(`Connected as ${l.username}\r\n${program} (mock)\r\n${prompt}`);
   ws.on("message", (data, isBinary) => {
     if (!isBinary) return; // resize frames are ignored by the mock
     for (const ch of data.toString()) {
@@ -245,6 +274,7 @@ function shell(s, l, ws) {
         const cmd = line.trim(); line = ""; out("\r\n");
         if (cmd === "exit") { ws.close(1000, "bye"); return; }
         if (/^select release_version/i.test(cmd)) out("release_version\r\n---------------\r\n5.0.9\r\n\r\n(1 rows)\r\n");
+        else if (engine === "kubernetes" && /^kubectl get pods/.test(cmd)) out(`No resources found in ${l.namespace} namespace.\r\n`);
         else if (cmd) out(`(mock) ran: ${cmd}\r\n`);
         out(prompt);
       } else if (ch === "\x7f") {

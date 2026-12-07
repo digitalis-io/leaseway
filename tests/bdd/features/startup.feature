@@ -58,6 +58,20 @@ Feature: Startup configuration
       | 30m  | -1h | refused  |
       | soon | 8h  | refused  |
 
+  Scenario Outline: Console users come from a range clear of system users
+    When I start with console users from "<base>" for "<count>"
+    Then the service is <outcome>
+
+    Examples:
+      | base  | count | outcome  |
+      | 0     | 1000  | accepted |
+      | 20000 | 1000  | accepted |
+      | 20000 | 1     | accepted |
+      | 999   | 10    | refused  |
+      | 20000 | 0     | refused  |
+      | -5    | 10    | refused  |
+      | many  | 10    | refused  |
+
   Scenario Outline: The console idle time is a duration, and zero turns it off
     When I start with the console idle time "<idle>"
     Then the service is <outcome>

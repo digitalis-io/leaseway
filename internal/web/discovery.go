@@ -28,15 +28,15 @@ func (s *server) mounts(w http.ResponseWriter, r *http.Request) {
 	sess, _ := SessionFrom(r.Context())
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	paths, err := s.Auth.DatabaseMounts(ctx, sess.Token)
+	mounts, err := s.Auth.SecretMounts(ctx, sess.Token)
 	if err != nil {
-		s.vaultError(w, "listing mounts", err, "Your account is not allowed to list database mounts.", "No mounts found.")
+		s.vaultError(w, "listing mounts", err, "Your account is not allowed to list secrets mounts.", "No mounts found.")
 		return
 	}
-	sort.Strings(paths)
-	out := make([]map[string]string, 0, len(paths))
-	for _, p := range paths {
-		out = append(out, map[string]string{"path": p})
+	sort.Slice(mounts, func(i, j int) bool { return mounts[i].Path < mounts[j].Path })
+	out := make([]map[string]string, 0, len(mounts))
+	for _, m := range mounts {
+		out = append(out, map[string]string{"path": m.Path, "type": m.Type})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -52,7 +52,7 @@ func (s *server) roles(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	roles, err := s.Auth.ListRoles(ctx, sess.Token, mount)
 	if err != nil {
-		s.vaultError(w, "listing roles", err, "Your account is not allowed to list the roles of "+mount+".", "There is no database mount called "+mount+".")
+		s.vaultError(w, "listing roles", err, "Your account is not allowed to list the roles of "+mount+".", "There is no mount called "+mount+".")
 		return
 	}
 	sort.Strings(roles)

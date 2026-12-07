@@ -10,7 +10,7 @@ import (
 
 // Target is the database address a console connects to.
 type Target struct {
-	// Engine is the kind of database: cassandra or postgres.
+	// Engine is what the console talks to: cassandra, postgres or kubernetes.
 	Engine string
 	// Database is the database to open, for engines that ask for one.
 	Database string
@@ -21,6 +21,8 @@ type Target struct {
 	SkipVerify bool
 	// CAFile is the CA to check the server with; "" means the server-wide one.
 	CAFile string // not sent to the browser
+	// CAData is a CA in PEM read from Vault; not sent to the browser.
+	CAData string
 	// Client says where the client certificate comes from, if the server wants
 	// one. Not sent to the browser.
 	Client *certs.Source

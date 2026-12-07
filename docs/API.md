@@ -14,17 +14,17 @@ All paths are under one origin. The session cookie is `HttpOnly; Secure; SameSit
 | `GET /api/session` | none | 200 `{"username"}` | 401 no session |
 | `GET /api/clusters` | none | 200 `[{"name","engine","address","tls","verify","client_source"}]`, the clusters an administrator defined; `client_source` is `files`, `vault_kv`, `vault_pki` or `upload` (the user brings the certificate) when the cluster has a client certificate | 401 |
 | `GET /api/features` | none | 200 `{"cert_upload":bool}` | 401 |
-| `GET /api/mounts` | none | 200 `[{"path":"database"}]`, database mounts only | 401, 403 |
+| `GET /api/mounts` | none | 200 `[{"path":"database","type":"database"}]`, database and Kubernetes mounts only; `type` is `database` or `kubernetes` | 401, 403 |
 | `GET /api/mounts/{mount}/roles` | none | 200 `["readonly"]` | 401, 403 policy denied |
-| `POST /api/mounts/{mount}/roles/{role}/leases` | none | 201 lease | 401, 403 policy denied, 502 database error |
+| `POST /api/mounts/{mount}/roles/{role}/leases` | none for a database mount; `{"type":"kubernetes","namespace"}` for a Kubernetes mount, where `namespace` may be left out when the role allows only one | 201 lease | 400 bad body or namespace, or Vault refused the namespace (its message is passed on), 401, 403 policy denied, 404 unknown role, 502 database or Vault error |
 | `GET /api/leases` | none | 200 `[lease]`, this session only | 401 |
 | `DELETE /api/leases/{id}` | none | 204, consoles on the lease killed, lease revoked | 401, 404 |
-| `POST /api/leases/{id}/console` | optional `{"cluster"}` or `{"engine","database","host","port","tls","skip_verify"}` to say where the database is, plus optional `"client"` (see below) (`engine` is `cassandra` or `postgres`, default what the credential already has, else `cassandra`; `database` only for `postgres`; `port` defaults to the engine's own) (wins over everything else; `skip_verify` needs `tls`) | 201 `{"ticket"}` single use, valid 30 s | 400 bad address, 401, 403 host not allowed or skip not allowed, 404, 422 `{"needs_target":true}` address unknown, 429 console cap |
+| `POST /api/leases/{id}/console` | optional `{"cluster"}` or `{"engine","database","host","port","tls","skip_verify"}` to say where the database or API server is, plus optional `"client"` (see below) (`engine` is `cassandra` or `postgres`, default what the credential already has, else `cassandra`; a Kubernetes credential always uses `kubernetes` with TLS on and takes no `client`; the cluster must be of the credential's kind; `database` only for `postgres`; `port` defaults to the engine's own) (wins over everything else; `skip_verify` needs `tls`) | 201 `{"ticket"}` single use, valid 30 s | 400 bad address, 401, 403 host not allowed or skip not allowed, 404, 422 `{"needs_target":true}` address unknown, 429 console cap |
 | `GET /console/{ticket}` | WebSocket upgrade with the session cookie; `Origin` must be present and name this server (its Host or the public URL) | 101, binary frames both ways | 401 no session, 403 missing or wrong Origin, 404 unknown, used, expired or foreign ticket, 429 console limit |
 
 `{mount}` is one URL-encoded path segment.
 
-A lease is `{"id","mount","role","username","ttl_seconds","expires_at","target"}`. `target` is `{"engine","database","host","port","tls","skip_verify","source"}` or `null` when the address is not known; `source` is `server` (the `-cql-host` setting), `vault` (read from the role's connection) or `user`. `ttl_seconds` is what remains now. The SPA counts down from it so clock skew does not matter. The password is never sent to the browser.
+A lease is `{"id","mount","role","kind","username","namespace","ttl_seconds","expires_at","target"}`. `kind` is `database` or `kubernetes`. For Kubernetes, `username` is the service account and `namespace` the namespace it works in (the field is absent for a database lease); the token is never sent. `target` is `{"engine","database","host","port","tls","skip_verify","source"}` or `null` when the address is not known; `source` is `server` (the `-cql-host` setting), `vault` (read from the role's connection) or `user`. `ttl_seconds` is what remains now. The SPA counts down from it so clock skew does not matter. The password is never sent to the browser.
 
 ## Console WebSocket
 

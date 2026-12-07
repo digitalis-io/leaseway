@@ -9,7 +9,15 @@ export class ApiError extends Error {
   }
 }
 
-export type Engine = "cassandra" | "postgres";
+export type Engine = "cassandra" | "postgres" | "kubernetes";
+
+// The kind of secrets mount a credential comes from.
+export type MountType = "database" | "kubernetes";
+
+export interface Mount {
+  path: string;
+  type: MountType;
+}
 
 export interface Target {
   engine: Engine;
@@ -54,7 +62,11 @@ export interface Lease {
   id: string;
   mount: string;
   role: string;
+  kind: MountType;
+  // The database user, or the Kubernetes service account.
   username: string;
+  // The Kubernetes namespace the token works in.
+  namespace?: string;
   ttl_seconds: number;
   expires_at: string;
   target: (Target & { cluster?: string; source: "user" | "cluster" | "vault"; client_source?: string }) | null;
@@ -95,10 +107,14 @@ export const api = {
     request<{ username: string }>("POST", "/api/login", { method, username, password }),
   startOidc: (method: string) => request<{ auth_url: string }>("POST", "/api/login/oidc", { method }),
   logout: () => request<void>("POST", "/api/logout"),
-  mounts: () => request<{ path: string }[]>("GET", "/api/mounts"),
+  mounts: () => request<Mount[]>("GET", "/api/mounts"),
   roles: (mount: string) => request<string[]>("GET", `/api/mounts/${seg(mount)}/roles`),
-  createLease: (mount: string, role: string) =>
-    request<Lease>("POST", `/api/mounts/${seg(mount)}/roles/${seg(role)}/leases`),
+  createLease: (mount: string, role: string, kube?: { namespace: string }) =>
+    request<Lease>(
+      "POST",
+      `/api/mounts/${seg(mount)}/roles/${seg(role)}/leases`,
+      kube ? { type: "kubernetes", ...(kube.namespace ? { namespace: kube.namespace } : {}) } : undefined,
+    ),
   leases: () => request<Lease[]>("GET", "/api/leases"),
   revokeLease: (id: string) => request<void>("DELETE", `/api/leases/${seg(id)}`),
   clusters: () => request<ClusterInfo[]>("GET", "/api/clusters"),

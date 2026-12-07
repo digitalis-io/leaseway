@@ -63,6 +63,24 @@ services:
       timeout: 5s
       retries: 20
 
+  # A one-node Kubernetes cluster for the Kubernetes secrets engine.
+  k3s:
+    image: rancher/k3s:v1.33.4-k3s1
+    command: ["server", "--disable=traefik", "--disable=metrics-server", "--tls-san=k3s", "--tls-san=127.0.0.1"]
+    # k3s runs containerd and needs the host's cgroups; dev machines only.
+    privileged: true
+    tmpfs: ["/run", "/var/run"]
+    environment:
+      K3S_TOKEN: k3s-dev-token
+    ports:
+      - "127.0.0.1:6443:6443"
+    healthcheck:
+      test: ["CMD", "kubectl", "get", "--raw", "/readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+
   # The application itself. Start it with `docker compose --profile app up --build`
   # after the stack is initialised with dev/init.sh.
   leaseway:
@@ -72,12 +90,27 @@ services:
       openbao: { condition: service_healthy }
       cassandra: { condition: service_healthy }
       postgres: { condition: service_healthy }
+      k3s: { condition: service_healthy }
+    # Only the files Leaseway reads, not the whole directory: a console can read
+    # what the container can, so the CA and server keys are kept out of it.
+    # client.key stays, because the "files" client certificate source needs it.
     volumes:
       - ./dev/clusters.yaml:/etc/leaseway/clusters.yaml:ro
-      - ./dev/certs:/certs:ro
+      - ./dev/certs/ca.pem:/certs/ca.pem:ro
+      - ./dev/certs/client.pem:/certs/client.pem:ro
+      - ./dev/certs/client.key:/certs/client.key:ro
+      - ./dev/certs/k3s-ca.pem:/certs/k3s-ca.pem:ro
     ports:
       - "127.0.0.1:8080:8080"
+    # Each console runs as its own unprivileged user, so one console cannot read
+    # another's token. That takes root with just the four capabilities the
+    # server needs to start, kill and clean up after those users.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
+    security_opt: ["no-new-privileges:true"]
     environment:
+      LEASEWAY_CONSOLE_UID_BASE: "20000"
       LEASEWAY_VAULT_ADDR: http://openbao:8200
       LEASEWAY_AUTH_MOUNTS: userpass
       LEASEWAY_CLUSTERS_FILE: /etc/leaseway/clusters.yaml

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Configure the dev stack: Cassandra roles, OpenBao userpass login, database
-# secrets engine, a short-lived read-only role and the application policy.
+# and Kubernetes secrets engines, short-lived roles and the application policy.
 # Safe to run repeatedly. Usage: dev/init.sh (after `docker compose up -d`).
 set -euo pipefail
 
@@ -16,6 +16,9 @@ PG_ROLE="pg-readonly"
 LOGIN_USER="${LOGIN_USER:-alice}"
 LOGIN_PASSWORD="${LOGIN_PASSWORD:-alice-dev-password}"
 POLICY="leaseway"
+KUBE_MOUNT="kubernetes"
+KUBE_ROLE="viewer"
+KUBE_ADMIN_ROLE="dev-admin"
 
 log() { printf '%s\n' "$*" >&2; }
 
@@ -28,6 +31,10 @@ bao() {
 
 cql() {
   docker compose exec -T cassandra cqlsh -u cassandra -p cassandra -e "$1"
+}
+
+kube() {
+  docker compose exec -T k3s kubectl "$@"
 }
 
 pgadmin() {
@@ -93,6 +100,11 @@ path "${DB_MOUNT}/config/cassandra" { capabilities = ["read"] }
 path "${DB_MOUNT}/creds/${PG_ROLE}" { capabilities = ["read"] }
 path "${DB_MOUNT}/roles/${PG_ROLE}" { capabilities = ["read"] }
 path "${DB_MOUNT}/config/postgres" { capabilities = ["read"] }
+path "${KUBE_MOUNT}/roles" { capabilities = ["list"] }
+path "${KUBE_MOUNT}/creds/${KUBE_ROLE}" { capabilities = ["update"] }
+path "${KUBE_MOUNT}/creds/${KUBE_ADMIN_ROLE}" { capabilities = ["update"] }
+# Lets the console find the API server; a restricted user lacks it.
+path "${KUBE_MOUNT}/config" { capabilities = ["read"] }
 # Client certificates for the mutual TLS clusters.
 path "secret/data/cassandra/client" { capabilities = ["read"] }
 path "pki/issue/cassandra-client" { capabilities = ["update"] }
@@ -108,6 +120,7 @@ bao policy write "${POLICY}-restricted" - <<POLICY_EOF
 path "sys/internal/ui/mounts" { capabilities = ["read"] }
 path "${DB_MOUNT}/creds/${DB_ROLE}" { capabilities = ["read"] }
 path "${DB_MOUNT}/creds/${PG_ROLE}" { capabilities = ["read"] }
+path "${KUBE_MOUNT}/creds/${KUBE_ROLE}" { capabilities = ["update"] }
 path "secret/data/cassandra/client" { capabilities = ["read"] }
 path "pki/issue/cassandra-client" { capabilities = ["update"] }
 path "sys/leases/revoke" { capabilities = ["update"] }
@@ -171,6 +184,58 @@ cat "${CERTS}/ca.key" "${CERTS}/ca.pem" | bao write pki/config/ca pem_bundle=- >
 bao write pki/roles/cassandra-client allow_any_name=true client_flag=true server_flag=false \
   max_ttl=1h ttl=10m key_type=rsa key_bits=2048 >/dev/null
 
+log "configuring Kubernetes"
+wait_for k3s 60 kube get --raw /readyz
+kube create namespace dev --dry-run=client -o yaml | kube apply -f - >/dev/null
+kube create namespace staging --dry-run=client -o yaml | kube apply -f - >/dev/null
+# OpenBao creates service accounts, tokens and role bindings. Cluster admin
+# keeps the dev setup short; a real cluster should use the narrower ClusterRole
+# from the Kubernetes secrets engine documentation.
+kube apply -f - >/dev/null <<KUBE_EOF
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: openbao, namespace: kube-system}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: openbao-token
+  namespace: kube-system
+  annotations: {kubernetes.io/service-account.name: openbao}
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: openbao-dev}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects: [{kind: ServiceAccount, name: openbao, namespace: kube-system}]
+KUBE_EOF
+wait_for "the OpenBao service account token" 20 sh -c "docker compose exec -T k3s kubectl -n kube-system get secret openbao-token -o jsonpath='{.data.token}' | grep -q ."
+KUBE_JWT="$(kube -n kube-system get secret openbao-token -o jsonpath='{.data.token}' | base64 -d)"
+KUBE_CA="$(docker compose exec -T k3s cat /var/lib/rancher/k3s/server/tls/server-ca.crt)"
+printf '%s\n' "${KUBE_CA}" > "${CERTS}/k3s-ca.pem"
+
+if ! bao secrets list -format=json | grep -q "\"${KUBE_MOUNT}/\""; then
+  bao secrets enable -path="${KUBE_MOUNT}" kubernetes >/dev/null
+fi
+bao write "${KUBE_MOUNT}/config" \
+  kubernetes_host=https://k3s:6443 \
+  kubernetes_ca_cert="${KUBE_CA}" \
+  service_account_jwt="${KUBE_JWT}" \
+  disable_local_ca_jwt=true >/dev/null
+bao write "${KUBE_MOUNT}/roles/${KUBE_ROLE}" \
+  allowed_kubernetes_namespaces="dev,staging" \
+  kubernetes_role_type=ClusterRole \
+  kubernetes_role_name=view \
+  token_default_ttl=10m token_max_ttl=30m >/dev/null
+# Full control of the dev namespace only: the admin ClusterRole is bound with a
+# RoleBinding in dev, so it grants nothing in other namespaces.
+bao write "${KUBE_MOUNT}/roles/${KUBE_ADMIN_ROLE}" \
+  allowed_kubernetes_namespaces="dev" \
+  kubernetes_role_type=ClusterRole \
+  kubernetes_role_name=admin \
+  token_default_ttl=10m token_max_ttl=30m >/dev/null
+
 cat >&2 <<DONE
 
 Dev stack ready.
@@ -179,4 +244,7 @@ Dev stack ready.
   App login:  userpass ${LOGIN_USER} / ${LOGIN_PASSWORD}  (full access)
               userpass carol / carol-dev-password  (cannot list roles or read the connection)
   Roles:      ${DB_MOUNT}/creds/${DB_ROLE} (Cassandra), ${DB_MOUNT}/creds/${PG_ROLE} (PostgreSQL), TTL 2m, max 10m
+              ${KUBE_MOUNT}/creds/${KUBE_ROLE} (Kubernetes view, namespaces dev and staging), TTL 10m
+              ${KUBE_MOUNT}/creds/${KUBE_ADMIN_ROLE} (Kubernetes admin, namespace dev), TTL 10m
+  Kubernetes: https://127.0.0.1:6443 (k3s)
 DONE

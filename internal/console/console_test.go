@@ -421,7 +421,10 @@ func TestEngineHelpers(t *testing.T) {
 	if !console.ValidEngine("cassandra") || !console.ValidEngine("postgres") || console.ValidEngine("mysql") || console.ValidEngine("") {
 		t.Error("ValidEngine")
 	}
-	if console.DefaultPort("cassandra") != 9042 || console.DefaultPort("postgres") != 5432 {
+	if !console.ValidEngine("kubernetes") || console.IsDatabase("kubernetes") || !console.IsDatabase("postgres") {
+		t.Error("kubernetes engine")
+	}
+	if console.DefaultPort("cassandra") != 9042 || console.DefaultPort("postgres") != 5432 || console.DefaultPort("kubernetes") != 6443 {
 		t.Error("DefaultPort")
 	}
 	for _, ok := range []string{"orders", "my_db", "db-1", "a.b", "x$y"} {
@@ -523,4 +526,99 @@ func TestMaterialPresent(t *testing.T) {
 	if none.Present() || (&certs.Material{Cert: "c"}).Present() || (&certs.Material{Key: "k"}).Present() || !(&certs.Material{Cert: "c", Key: "k"}).Present() {
 		t.Error("Present")
 	}
+}
+
+func TestKubernetesKubeconfig(t *testing.T) {
+	type kubeconfig struct {
+		CurrentContext string `json:"current-context"`
+		Clusters       []struct {
+			Cluster struct {
+				Server   string `json:"server"`
+				CA       string `json:"certificate-authority"`
+				Insecure bool   `json:"insecure-skip-tls-verify"`
+			} `json:"cluster"`
+		} `json:"clusters"`
+		Users []struct {
+			Name string `json:"name"`
+			User struct {
+				Token string `json:"token"`
+			} `json:"user"`
+		} `json:"users"`
+		Contexts []struct {
+			Context struct {
+				User, Namespace string
+			} `json:"context"`
+		} `json:"contexts"`
+	}
+	read := func(t *testing.T, spec console.Spec) (kubeconfig, console.Command, string) {
+		t.Helper()
+		dir := t.TempDir()
+		c, err := console.Kubernetes{Shell: "/bin/sh"}.Prepare(spec, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "kubeconfig")
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("kubeconfig %v, %v", fi, err)
+		}
+		raw, _ := os.ReadFile(path)
+		var k kubeconfig
+		if err := json.Unmarshal(raw, &k); err != nil {
+			t.Fatal(err)
+		}
+		return k, c, dir
+	}
+	base := console.Spec{Host: "fd00::1", Port: 6443, Username: "sa-1", Password: "tok-secret", Namespace: "dev"}
+
+	k, c, dir := read(t, base)
+	if c.Path != "/bin/sh" || len(c.Args) != 0 {
+		t.Errorf("command %+v", c)
+	}
+	for _, kv := range c.Env {
+		if strings.Contains(kv, "tok-secret") {
+			t.Errorf("token in the environment: %s", kv)
+		}
+	}
+	if !slicesContain(c.Env, "KUBECONFIG="+filepath.Join(dir, "kubeconfig")) {
+		t.Errorf("environment %v", c.Env)
+	}
+	if k.CurrentContext != "leaseway" || k.Clusters[0].Cluster.Server != "https://[fd00::1]:6443" ||
+		k.Users[0].Name != "sa-1" || k.Users[0].User.Token != "tok-secret" ||
+		k.Contexts[0].Context.User != "sa-1" || k.Contexts[0].Context.Namespace != "dev" {
+		t.Errorf("kubeconfig %+v", k)
+	}
+	if k.Clusters[0].Cluster.CA != "" || k.Clusters[0].Cluster.Insecure {
+		t.Error("no CA and no skip should leave the system roots")
+	}
+
+	withCA := base
+	withCA.TLS = console.TLS{Enabled: true, CAData: "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n"}
+	k, _, dir = read(t, withCA)
+	if k.Clusters[0].Cluster.CA != filepath.Join(dir, "ca.crt") {
+		t.Errorf("CA path %q", k.Clusters[0].Cluster.CA)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "ca.crt")); string(b) != withCA.TLS.CAData {
+		t.Error("CA file content")
+	}
+
+	skip := base
+	skip.TLS = console.TLS{Enabled: true, SkipVerify: true, CAFile: "/etc/ca.pem"}
+	if k, _, _ = read(t, skip); !k.Clusters[0].Cluster.Insecure || k.Clusters[0].Cluster.CA != "" {
+		t.Errorf("skip verify %+v", k.Clusters[0].Cluster)
+	}
+
+	file := base
+	file.TLS = console.TLS{Enabled: true, CAFile: "/etc/ca.pem"}
+	if k, _, _ = read(t, file); k.Clusters[0].Cluster.CA != "/etc/ca.pem" {
+		t.Errorf("CA file %+v", k.Clusters[0].Cluster)
+	}
+}
+
+func slicesContain(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

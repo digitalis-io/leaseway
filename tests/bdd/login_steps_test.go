@@ -79,6 +79,8 @@ type fakeVault struct {
 	targetPort  int
 	targetTLS   bool
 	denyTarget  bool
+
+	kube kubeVault // the Kubernetes secrets engine
 }
 
 func newFakeVault() *fakeVault {
@@ -118,6 +120,9 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if f.serveKube(w, r) {
+		return
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/") // v1 auth <mount> ...
 	switch {
 	case r.URL.Path == "/v1/sys/internal/ui/mounts":
@@ -344,6 +349,9 @@ type loginWorld struct {
 
 	consoleBin   string
 	pgBin        string
+	kubeBin      string
+	strictKube   bool // Kubernetes consoles may not share the server's user
+	kubeRole     string
 	cqlHost      string // address configured for every console
 	cqlHostSet   bool
 	clustersFile string
@@ -436,6 +444,10 @@ func (w *loginWorld) startApp() error {
 		if err := os.WriteFile(w.pgBin, []byte(fakePostgresProgram), 0o755); err != nil {
 			return err
 		}
+		w.kubeBin = filepath.Join(dir, "shell")
+		if err := os.WriteFile(w.kubeBin, []byte(fakeKubeShell), 0o755); err != nil {
+			return err
+		}
 	}
 	w.logs = &syncBuffer{}
 	application := web.New(web.Deps{
@@ -444,11 +456,13 @@ func (w *loginWorld) startApp() error {
 		AuthMounts: cfg.AuthMounts, PublicURL: cfg.PublicURL, OIDCRole: w.oidcRole,
 		Console: web.ConsoleDeps{
 			Engines: console.Engines{
-				console.EngineCassandra: console.Cassandra{Binary: w.consoleBin},
-				console.EnginePostgres:  console.Postgres{Binary: w.pgBin},
+				console.EngineCassandra:  console.Cassandra{Binary: w.consoleBin},
+				console.EnginePostgres:   console.Postgres{Binary: w.pgBin},
+				console.EngineKubernetes: console.Kubernetes{Shell: w.kubeBin},
 			},
 			Clusters: cfg.Clusters, TLS: console.TLS{CAFile: w.serverCA},
-			MaxPerSession: w.maxConsoles, TicketTTL: w.ticketTTL, AllowedHosts: w.allowedHosts, DisallowSkipVerify: w.noSkip, AllowUpload: w.allowUpload,
+			AllowSharedKubeUID: !w.strictKube,
+			MaxPerSession:      w.maxConsoles, TicketTTL: w.ticketTTL, AllowedHosts: w.allowedHosts, DisallowSkipVerify: w.noSkip, AllowUpload: w.allowUpload,
 			IdleTimeout: w.consoleIdle,
 		},
 	})
@@ -832,6 +846,7 @@ func registerMethodSteps(sc *godog.ScenarioContext, w *loginWorld) {
 	registerConsoleSteps(sc, w)
 	registerTargetSteps(sc, w)
 	registerClusterSteps(sc, w)
+	registerKubernetesSteps(sc, w)
 	registerCertSteps(sc, w)
 	sc.Step(`^the Vault gives no sign-in address because it does not accept the role or the redirect address$`, func() {
 		w.fv.mu.Lock()
