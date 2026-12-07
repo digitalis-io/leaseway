@@ -66,4 +66,4 @@ Feature: Kubernetes console
       | namespace | message                                                                                            |
       | Bad_NS    | Namespaces use lower-case letters, digits and - only.                                              |
       | prod      | Vault refused: kubernetes_namespace 'prod' is not present in role's allowed_kubernetes_namespaces or does not match role's label selector allowed_kubernetes_namespace_selector. |
-      |           | Vault refused: error verifying namespace: 'kubernetes_namespace' is required unless the OpenBao role has a single namespace specified.                                       |
+      |           | The role viewer allows more than one namespace. Enter the namespace to work in.                                       |

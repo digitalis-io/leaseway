@@ -34,6 +34,10 @@ var ErrOIDCRefused = errors.New("vault oidc start: Vault returned no auth_url")
 // ErrNotFound means the path is not served by any mount.
 var ErrNotFound = errors.New("vault: not found")
 
+// ErrNamespaceRequired means a Kubernetes role allows several namespaces and
+// the request named none. OpenBao answers this with a 500.
+var ErrNamespaceRequired = errors.New("vault: a kubernetes namespace is required")
+
 const maxResponse = 1 << 20
 
 // Auth method types Leaseway can sign in with.
@@ -676,6 +680,9 @@ func (c *Client) KubernetesCreds(ctx context.Context, token logging.Secret, moun
 		msg := firstError(data)
 		if res.StatusCode == http.StatusBadRequest && (strings.Contains(msg, "not found") || strings.Contains(msg, "does not exist")) {
 			return KubeCreds{}, ErrNotFound
+		}
+		if namespace == "" && strings.Contains(msg, "'kubernetes_namespace' is required") {
+			return KubeCreds{}, ErrNamespaceRequired
 		}
 		return KubeCreds{}, &APIError{Status: res.StatusCode, Message: msg}
 	}

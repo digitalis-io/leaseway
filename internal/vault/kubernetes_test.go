@@ -56,6 +56,7 @@ func TestKubernetesCredsErrors(t *testing.T) {
 	}{
 		"forbidden":    {403, `{"errors":["permission denied"]}`, vault.ErrForbidden},
 		"unknown role": {400, `{"errors":["role 'x' does not exist"]}`, vault.ErrNotFound},
+		"no namespace": {500, `{"errors":["1 error occurred:\n\t* error verifying namespace: 'kubernetes_namespace' is required unless the OpenBao role has a single namespace specified\n\n"]}`, vault.ErrNamespaceRequired},
 		"no token":     {200, `{"lease_id":"l","data":{"service_account_namespace":"dev"}}`, nil},
 	}
 	for name, tc := range cases {
@@ -72,7 +73,7 @@ func TestKubernetesCredsErrors(t *testing.T) {
 	}
 	c := kubeServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(400)
-		_, _ = w.Write([]byte(`{"errors":["'kubernetes_namespace' is required"]}`))
+		_, _ = w.Write([]byte(`{"errors":["kubernetes_namespace 'prod' is not present in role's allowed_kubernetes_namespaces"]}`))
 	})
 	_, err := c.KubernetesCreds(context.Background(), "t", "kubernetes", "x", "")
 	var api *vault.APIError

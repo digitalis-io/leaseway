@@ -167,7 +167,7 @@ const server = createServer(async (req, res) => {
         if (!allowed) return fail(res, 404, `There is no role ${role} on ${mount}.`);
         if (given.namespace && !/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/.test(given.namespace)) return fail(res, 400, "That is not a valid namespace name.");
         const ns = given.namespace || (allowed.length === 1 ? allowed[0] : "");
-        if (!ns) return fail(res, 400, "Vault refused: error verifying namespace: 'kubernetes_namespace' is required unless the OpenBao role has a single namespace specified.");
+        if (!ns) return fail(res, 400, `The role ${role} allows more than one namespace. Enter the namespace to work in.`);
         if (!allowed.includes(ns)) return fail(res, 400, `Vault refused: kubernetes_namespace '${ns}' is not present in role's allowed_kubernetes_namespaces or does not match role's label selector allowed_kubernetes_namespace_selector.`);
         const id = rid(12);
         const l = { id, mount, role, kind: "kubernetes", namespace: ns, target: null, username: `v-${s.username}-${role}-${rid(3)}`, expiresAt: Date.now() + s.ttl * 1000, sockets: new Set(), timer: null };

@@ -3,9 +3,9 @@ package web
 import (
 	"context"
 	"encoding/json"
-	"regexp"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -118,6 +118,9 @@ func (s *server) createLease(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, vault.ErrNotFound):
 		writeError(w, http.StatusNotFound, "There is no role "+role+" on "+mount+".")
+		return
+	case errors.Is(err, vault.ErrNamespaceRequired):
+		writeError(w, http.StatusBadRequest, "The role "+role+" allows more than one namespace. Enter the namespace to work in.")
 		return
 	case err != nil:
 		// The message may name the database or namespace; it holds no secret.

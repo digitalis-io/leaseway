@@ -156,7 +156,7 @@ Feature: Kubernetes consoles
     Given I am signed in as "alice"
     When I request a Kubernetes token for the role "viewer" without a namespace
     Then Leaseway answers with status 400
-    And the error says "Vault refused: error verifying namespace: 'kubernetes_namespace' is required unless the OpenBao role has a single namespace specified."
+    And the error says "The role viewer allows more than one namespace. Enter the namespace to work in."
 
   Scenario Outline: Bad requests never reach Vault
     Given I am signed in as "alice"

@@ -62,7 +62,8 @@ func (f *fakeVault) serveKube(w http.ResponseWriter, r *http.Request) bool {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = fmt.Fprintf(w, `{"errors":["role '%s' does not exist"]}`, role)
 		case ns == "":
-			w.WriteHeader(http.StatusBadRequest)
+			// OpenBao answers a missing namespace with a 500, not a 400.
+			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"errors":["1 error occurred:\n\t* error verifying namespace: 'kubernetes_namespace' is required unless the OpenBao role has a single namespace specified\n\n"]}`))
 		case !contains(allowed, ns) && !contains(allowed, "*"):
 			w.WriteHeader(http.StatusBadRequest)
