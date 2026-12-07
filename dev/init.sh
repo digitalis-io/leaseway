@@ -18,6 +18,7 @@ LOGIN_PASSWORD="${LOGIN_PASSWORD:-alice-dev-password}"
 POLICY="leaseway"
 KUBE_MOUNT="kubernetes"
 KUBE_ROLE="viewer"
+KUBE_ADMIN_ROLE="dev-admin"
 
 log() { printf '%s\n' "$*" >&2; }
 
@@ -101,6 +102,7 @@ path "${DB_MOUNT}/roles/${PG_ROLE}" { capabilities = ["read"] }
 path "${DB_MOUNT}/config/postgres" { capabilities = ["read"] }
 path "${KUBE_MOUNT}/roles" { capabilities = ["list"] }
 path "${KUBE_MOUNT}/creds/${KUBE_ROLE}" { capabilities = ["update"] }
+path "${KUBE_MOUNT}/creds/${KUBE_ADMIN_ROLE}" { capabilities = ["update"] }
 # Lets the console find the API server; a restricted user lacks it.
 path "${KUBE_MOUNT}/config" { capabilities = ["read"] }
 # Client certificates for the mutual TLS clusters.
@@ -226,6 +228,13 @@ bao write "${KUBE_MOUNT}/roles/${KUBE_ROLE}" \
   kubernetes_role_type=ClusterRole \
   kubernetes_role_name=view \
   token_default_ttl=10m token_max_ttl=30m >/dev/null
+# Full control of the dev namespace only: the admin ClusterRole is bound with a
+# RoleBinding in dev, so it grants nothing in other namespaces.
+bao write "${KUBE_MOUNT}/roles/${KUBE_ADMIN_ROLE}" \
+  allowed_kubernetes_namespaces="dev" \
+  kubernetes_role_type=ClusterRole \
+  kubernetes_role_name=admin \
+  token_default_ttl=10m token_max_ttl=30m >/dev/null
 
 cat >&2 <<DONE
 
@@ -236,5 +245,6 @@ Dev stack ready.
               userpass carol / carol-dev-password  (cannot list roles or read the connection)
   Roles:      ${DB_MOUNT}/creds/${DB_ROLE} (Cassandra), ${DB_MOUNT}/creds/${PG_ROLE} (PostgreSQL), TTL 2m, max 10m
               ${KUBE_MOUNT}/creds/${KUBE_ROLE} (Kubernetes view, namespaces dev and staging), TTL 10m
+              ${KUBE_MOUNT}/creds/${KUBE_ADMIN_ROLE} (Kubernetes admin, namespace dev), TTL 10m
   Kubernetes: https://127.0.0.1:6443 (k3s)
 DONE
